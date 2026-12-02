@@ -208,11 +208,21 @@ void downscale(RawImage& img, int max_width) {
 }  // namespace
 
 Resp http_get_text(const std::string& url, int timeout_ms) {
+    // 本机常年挂着代理，偶发 TLS 断流/隧道失败很常见：传输层失败重试一次，
+    // HTTP 4xx/5xx 不重试（那是服务端明确拒绝）。
     Resp r;
-    std::vector<uint8_t> raw;
-    if (!http_fetch(url, raw, timeout_ms, r.status, r.err)) return r;
-    r.body = to_utf8(raw);
-    if (!r.ok() && r.err.empty()) r.err = "HTTP " + std::to_string(r.status);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::vector<uint8_t> raw;
+        r = Resp();
+        if (http_fetch(url, raw, timeout_ms, r.status, r.err)) {
+            r.body = to_utf8(raw);
+            if (!r.ok() && r.err.empty()) r.err = "HTTP " + std::to_string(r.status);
+            return r;
+        }
+        if (r.status != 0) return r;
+        if (attempt == 0) Sleep(150);
+    }
+    if (r.err.empty()) r.err = "连接失败";
     return r;
 }
 
@@ -227,8 +237,12 @@ int probe_url(const std::string& url, int timeout_ms) {
     std::vector<uint8_t> body;
     int status = 0;
     std::string err;
-    // 只要头 2KB：m3u8 的 #EXTM3U 和网页的 <head 都在开头
-    if (!http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096)) return 0;
+    // 只要头 2KB：m3u8 的 #EXTM3U 和网页的 <head 都在开头。
+    // 断流重试一次：代理抖动会让「其实能播」的线路被判死。
+    if (!http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096)) {
+        Sleep(120);
+        if (!http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096)) return 0;
+    }
     if (status < 200 || status >= 400) return 0;
     if (body.empty()) return 0;
     std::string head(body.begin(), body.begin() + std::min<size_t>(body.size(), 512));

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdarg>
 #include <ctime>
 #include <fstream>
 #include <sstream>
@@ -25,15 +26,19 @@ struct Seed {
     const char* name;
     const char* api;
 };
+// 顺序按 2026-12 实测的「直链可播率」排：前面几个是真的能放的，
+// 后面几个经常 404/403，留着是为了换源时多一条路。
 const Seed kSeeds[] = {
+    {"jy", "金鹰资源", "https://jyzyapi.com/api.php/provide/vod"},
+    {"md", "魔都资源", "https://caiji.moduapi.cc/api.php/provide/vod"},
+    {"hy", "虎牙资源", "https://www.huyaapi.com/api.php/provide/vod"},
+    {"wj", "无尽资源", "https://api.wujinapi.com/api.php/provide/vod"},
     {"lz", "量子资源", "https://cj.lziapi.com/api.php/provide/vod"},
     {"bf", "暴风资源", "https://bfzyapi.com/api.php/provide/vod"},
-    {"wj", "无尽资源", "https://api.wujinapi.com/api.php/provide/vod"},
     {"gs", "光速资源", "https://api.guangsuapi.com/api.php/provide/vod"},
-    {"jy", "金鹰资源", "https://jyzyapi.com/api.php/provide/vod"},
     {"ff", "非凡资源", "https://cj.ffzyapi.com/api.php/provide/vod"},
-    {"md", "魔都资源", "https://caiji.moduapi.cc/api.php/provide/vod"},
     {"js", "极速资源", "https://jszyapi.com/api.php/provide/vod"},
+    {"sb", "素博资源", "https://subocaiji.com/api.php/provide/vod"},
 };
 
 std::string jesc(const std::string& s) {
@@ -569,6 +574,21 @@ void App::open_detail(const Vod& v) {
 
 namespace {
 
+// 调试日志：只有设了 JUYING_DEBUG 才写，出问题时可回溯到底卡在哪一步。
+void jlog(const char* fmt, ...) {
+    static const bool on = std::getenv("JUYING_DEBUG") != nullptr;
+    if (!on) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (FILE* f = std::fopen((data_dir() + "/play.log").c_str(), "a")) {
+        std::fprintf(f, "%s\n", buf);
+        std::fclose(f);
+    }
+}
+
 // 一条待尝试的线路
 struct Cand {
     std::string route;
@@ -601,6 +621,7 @@ std::string lower_copy(std::string s) {
 //   2) 这条线路的 CDN 已经 404/403 → 继续试本片其它线路
 //   3) 整个源都失效 → 拿片名去别的源找同一条，用它的线路播
 void App::play(int route, int ep) {
+    jlog("[play] route=%d ep=%d", route, ep);
     std::vector<Cand> cands;
     std::string name, src, id, pic, player, want_ep, year;
     {
@@ -646,6 +667,7 @@ void App::play(int route, int ep) {
                          [](const Cand& a, const Cand& b) { return cand_rank(a) > cand_rank(b); });
         cur_route = route;
         status = "正在解析播放线路…";
+        jlog("[play] name=%s cands=%zu", name.c_str(), cands.size());
     }
     wake();
 
@@ -663,6 +685,7 @@ void App::play(int route, int ep) {
             }
             wake();
             Stream s = resolve_stream(c.url, std::string(), 8000);
+            jlog("[play] try %s kind=%d -> %s", c.route.c_str(), s.kind, s.url.c_str());
             if (s.ok()) {
                 best = s;
                 picked = c;
@@ -776,6 +799,7 @@ void App::play(int route, int ep) {
         }
 
         const std::string used = launch_player(best.url, player, best.referer);
+        jlog("[play] launch=$%s$ player=%s", used.c_str(), player.c_str());
         {
             std::lock_guard<std::recursive_mutex> lk(mu);
             for (int i = 0; i < int(cur.routes.size()); ++i)

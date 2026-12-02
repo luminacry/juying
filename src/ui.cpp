@@ -914,6 +914,17 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     const bool narrow = w < kNarrow;
     ui.clear(th.window_bg);
 
+    if (std::getenv("JUYING_DEBUG")) {
+        const auto& in = ui.input();
+        if (in.pressed[0] || in.released[0]) {
+            if (FILE* f = std::fopen((data_dir() + "/input.log").c_str(), "a")) {
+                std::fprintf(f, "t=%.2f page=%d %s at %.0f,%.0f wheel=%.2f\n", ui.time(), int(app.page),
+                             in.pressed[0] ? "DOWN" : "UP  ", in.mouse.x, in.mouse.y, in.wheel);
+                std::fclose(f);
+            }
+        }
+    }
+
     // Esc = 返回（详情页）；手机上由系统返回键走 AINO 的 BACK
     if (app.page == Page::Detail && ui.input().key_pressed[aino::KEY_ESC]) {
         app.back();
