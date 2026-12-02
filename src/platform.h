@@ -23,10 +23,14 @@ struct Resp {
 };
 
 // 拉文本（JSON）。内部按 Content-Type 与 UTF-8 合法性判定编码，输出统一 UTF-8。
-Resp http_get_text(const std::string& url, int timeout_ms = 15000);
+Resp http_get_text(const std::string& url, int timeout_ms = 15000,
+                   const std::string& referer = std::string());
 
 // 拉二进制（海报）。
-bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms = 20000);
+// 拉二进制（海报）。有的图床校验 Referer（豆瓣 img*.doubanio.com 没有就 403），
+// 所以留一个可选的 referer。
+bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms = 20000,
+                    const std::string& referer = std::string());
 
 // 播放前探活：0 = 不可用，1 = 可播放（m3u8 或视频流），2 = 返回的是网页（解析页，播放器放不了）
 // 注意：2 不代表没救 —— 用 resolve_stream() 可以把网页里的 m3u8 抠出来。

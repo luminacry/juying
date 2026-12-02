@@ -64,6 +64,19 @@ void parse_routes(const std::string& from, const std::string& url_field, Vod& v)
     }
 }
 
+// 采集站的“全部”里混着大量伦理/福利片，首页一打开就是灾难。
+// 分类名、片名都过一遍，命中就不进列表。
+bool is_adult(const std::string& text) {
+    static const char* kWords[] = {"伦理", "福利", "写真", "里番", "成人", "情色", "自拍",
+                                   "偷拍", "三级", "无码", "有码", "麻豆", "果冻传媒",
+                                   "主播", "私房", "色欲", "淫", "裸"};
+    std::string low = text;
+    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* w : kWords)
+        if (low.find(w) != std::string::npos) return true;
+    return false;
+}
+
 int classify(const std::string& name) {
     if (name.find("伦理") != std::string::npos || name.find("福利") != std::string::npos ||
         name.find("写真") != std::string::npos || name.find("里番") != std::string::npos ||
@@ -109,8 +122,8 @@ VodPage api_list(const Source& s, int category, int page) {
     VodPage out;
     out.page = page;
     std::vector<std::pair<std::string, std::string>> params{{"ac", "detail"}, {"pg", std::to_string(page)}};
-    if (category > 0 && category < kCategoryCount && !s.groups[category - 1].empty())
-        params.emplace_back("t", s.groups[category - 1]);
+    if (category > 0 && category <= int(s.cats.size()) && !s.cats[size_t(category - 1)].ids.empty())
+        params.emplace_back("t", s.cats[size_t(category - 1)].ids);
 
     const Resp r = http_get_text(build_url(s.api, params));
     if (!r.ok()) {
@@ -129,7 +142,9 @@ VodPage api_list(const Source& s, int category, int page) {
     }
     for (const JVal& item : list->arr) {
         Vod v = parse_vod(item, s.key);
-        if (!v.id.empty()) out.items.push_back(std::move(v));
+        if (v.id.empty()) continue;
+        if (is_adult(v.type_name) || is_adult(v.name)) continue;
+        out.items.push_back(std::move(v));
     }
     out.total = root.i("total");
     out.pages = root.i("pagecount", 0);
@@ -160,7 +175,9 @@ VodPage api_search(const Source& s, const std::string& keyword, int page) {
     }
     for (const JVal& item : list->arr) {
         Vod v = parse_vod(item, s.key);
-        if (!v.id.empty()) out.items.push_back(std::move(v));
+        if (v.id.empty()) continue;
+        if (is_adult(v.type_name) || is_adult(v.name)) continue;
+        out.items.push_back(std::move(v));
     }
     out.total = root.i("total");
     out.pages = root.i("pagecount", 1);
@@ -187,7 +204,7 @@ bool api_classes(Source& s, int* latency_ms) {
     const Resp r = http_get_text(build_url(s.api, {{"ac", "list"}, {"pg", "1"}}), 12000);
     if (latency_ms) *latency_ms = -1;
     s.alive = false;
-    for (auto& g : s.groups) g.clear();
+    s.cats.clear();
     if (!r.ok()) {
         s.latency_ms = -1;
         return false;
@@ -205,30 +222,45 @@ bool api_classes(Source& s, int* latency_ms) {
         // 有的站 ac=list 不给 class，但能出列表 —— 只当"可用、无分类"
         return true;
     }
-    std::map<int, std::string> parents;
+    // 按站点返回的顺序收集顶层分类；子分类并入父分类的 t 参数
+    std::map<int, std::string> name_of;
     std::map<int, std::vector<int>> children;
+    std::vector<int> order;
     for (const JVal& c : cls->arr) {
         const int id = c.i("type_id");
         const int pid = c.i("type_pid");
-        const std::string name = c.s("type_name");
-        if (id <= 0) continue;
-        if (pid == 0) parents[id] = name;
-        else children[pid].push_back(id);
+        const std::string name = trim(c.s("type_name"));
+        if (id <= 0 || name.empty()) continue;
+        if (pid == 0) {
+            if (!name_of.count(id)) order.push_back(id);
+            name_of[id] = name;
+        } else {
+            children[pid].push_back(id);
+        }
     }
-    for (const auto& kv : parents) {
-        const int cat = classify(kv.second);
-        if (cat < 0) continue;
-        const auto it = children.find(kv.first);
-        std::string ids;
+    for (int id : order) {
+        // 过滤掉明显不该出现在聚合播放器里的顶层分类
+        const std::string& cn = name_of[id];
+        if (is_adult(cn)) continue;
+        const bool looks_ok = classify(cn) >= 0 || cn.find("片") != std::string::npos ||
+                              cn.find("剧") != std::string::npos ||
+                              cn.find("秀") != std::string::npos ||
+                              cn.find("漫") != std::string::npos ||
+                              cn.find("纪录") != std::string::npos;
+        if (!looks_ok) continue;
+        SourceCat cat;
+        cat.name = name_of[id];
+        const auto it = children.find(id);
         if (it != children.end() && !it->second.empty()) {
-            for (int id : it->second) {
-                if (!ids.empty()) ids.push_back(',');
-                ids += std::to_string(id);
+            for (int cid : it->second) {
+                if (!cat.ids.empty()) cat.ids.push_back(',');
+                cat.ids += std::to_string(cid);
             }
         } else {
-            ids = std::to_string(kv.first);
+            cat.ids = std::to_string(id);
         }
-        if (s.groups[cat - 1].empty()) s.groups[cat - 1] = ids;
+        s.cats.push_back(std::move(cat));
+        if (s.cats.size() >= 12) break;
     }
     return true;
 }

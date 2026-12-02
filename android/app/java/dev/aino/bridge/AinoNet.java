@@ -36,6 +36,31 @@ public final class AinoNet {
     }
 
     /** 拉二进制（海报等）；失败返回 null。 */
+    public static byte[] getBytes(String url, String referer) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) JuYing/0.1");
+            if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+            final int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            InputStream in = conn.getInputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            in.close();
+            return bos.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public static byte[] getBytes(String url) {
         return raw(url, 24 * 1024 * 1024);
     }

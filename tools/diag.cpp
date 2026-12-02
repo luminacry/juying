@@ -9,9 +9,22 @@
 #include <vector>
 
 #include "api.h"
+#include "douban.h"
 #include "platform.h"
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "chart") {
+        for (int tab = 0; tab < jy::kChartTabs; ++tab) {
+            std::string err;
+            const auto items = jy::chart_fetch(tab, err);
+            std::printf("== tab %d %s: %zu 条 err=%s\n", tab, jy::chart_title(tab), items.size(),
+                        err.c_str());
+            for (size_t i = 0; i < items.size() && i < 3; ++i)
+                std::printf("   %s | %s | %s | %.1f\n", items[i].name.c_str(), items[i].year.c_str(),
+                            items[i].pic.c_str(), items[i].rate);
+        }
+        return 0;
+    }
     auto mk = [](const char* key, const char* name, const char* api) {
         jy::Source s;
         s.key = key;

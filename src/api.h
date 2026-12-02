@@ -40,6 +40,12 @@ struct Vod {
     int ep_count() const;
 };
 
+// 站点自报的分类（苹果CMS 的 class 树里 type_pid=0 的那一层）
+struct SourceCat {
+    std::string name;  // 站点自己的名字：电影 / 连续剧 / 综艺 / 动漫 / 纪录片 …
+    std::string ids;   // 逗号分隔的 type_id（含子分类），直接当 t 参数
+};
+
 struct Source {
     std::string key;
     std::string name;
@@ -47,7 +53,9 @@ struct Source {
     bool enabled = true;
     int latency_ms = -1;
     bool alive = false;
-    std::string groups[4];  // 电影 / 剧集 / 综艺 / 动漫，值为逗号分隔的 type_id
+    // 每个站的分类名和数量都不一样，写死"电影/剧集/综艺/动漫"必然有一半点不动
+    // （点了不支持的分类等于不带 t 参数，返回的还是全部）。所以按站点自报的来。
+    std::vector<SourceCat> cats;
 };
 
 struct VodPage {
@@ -59,9 +67,7 @@ struct VodPage {
     std::string err;
 };
 
-// 分类索引：0 全部，1 电影，2 剧集，3 综艺，4 动漫
-inline const char* const kCategories[] = {"全部", "电影", "剧集", "综艺", "动漫"};
-constexpr int kCategoryCount = 5;
+// 分类索引：0 表示全部，其余对应 current_source->cats[i-1]
 
 std::string api_base(std::string api);
 std::string build_url(const std::string& api, const std::vector<std::pair<std::string, std::string>>& params);

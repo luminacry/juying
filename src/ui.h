@@ -15,6 +15,7 @@ struct UiState {
     std::string tip;
     float search_due = -1.0f;
     bool detail_expanded = false;
+    std::string detail_key;  // 当前详情页对应的片，换了就收起简介
     // 换了片/换了源/换了分类就把滚动位置归零，否则新内容会被旧偏移顶掉，
     // 看起来像"点了没反应"或者"页面是空的"。
     bool reset_scroll = false;

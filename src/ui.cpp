@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "douban.h"
+#include "feed.h"
 #include "platform.h"
 #include "text.h"
 
@@ -75,6 +77,66 @@ std::string elide(aino::Ui& ui, const std::string& s, float width, float font, i
     }
     if (cache.size() > 4096) cache.clear();
     return cache.emplace(std::move(key), out).first->second;
+}
+
+// 自己按字符宽度折行。ui.text_height 与实际绘制在宽度上不一定完全一致
+// （控件内边距、字距处理），简介这种长文本一差就是几行，直接压到按钮上。
+// 这里用同一个 text_width 既排版又算高度，绘制逐行进行，两边必然一致。
+// 结果按 (文本, 宽度, 字号, 字重) 缓存：正文一帧只排一次。
+const std::vector<std::string>& wrap_lines(aino::Ui& ui, const std::string& text, float width,
+                                          float font, int weight = -1) {
+    static std::unordered_map<std::string, std::vector<std::string>> cache;
+    char keybuf[48];
+    std::snprintf(keybuf, sizeof keybuf, "|%.1f|%.1f|%d", width, font, weight);
+    std::string key = text;
+    key += keybuf;
+    const auto hit = cache.find(key);
+    if (hit != cache.end()) return hit->second;
+
+    std::vector<std::string> lines;
+    std::string line;
+    float acc = 0.0f;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t n = 1;
+        if ((c & 0xE0) == 0xC0) n = 2;
+        else if ((c & 0xF0) == 0xE0) n = 3;
+        else if ((c & 0xF8) == 0xF0) n = 4;
+        if (i + n > text.size()) n = 1;
+        const std::string piece = text.substr(i, n);
+        i += n;
+        if (piece == "\n") {
+            lines.push_back(line);
+            line.clear();
+            acc = 0.0f;
+            continue;
+        }
+        const float w = ui.text_width(piece, font, weight);
+        if (acc + w > width && !line.empty()) {
+            lines.push_back(line);
+            line.clear();
+            acc = 0.0f;
+            // 行首的空白丢掉，避免下一行首字被顶开
+            if (piece == " ") continue;
+        }
+        line += piece;
+        acc += w;
+    }
+    if (!line.empty()) lines.push_back(line);
+    if (lines.empty()) lines.emplace_back();
+    if (cache.size() > 512) cache.clear();
+    return cache.emplace(std::move(key), std::move(lines)).first->second;
+}
+
+// 取前 max_lines 行；超出的部分把最后一行截断补省略号
+std::vector<std::string> take_lines(aino::Ui& ui, const std::vector<std::string>& lines,
+                                    size_t max_lines, float width, float font, int weight = -1) {
+    std::vector<std::string> out;
+    if (max_lines == 0) return out;
+    if (lines.size() <= max_lines) return lines;
+    for (size_t i = 0; i < max_lines; ++i) out.push_back(lines[i]);
+    out.back() = elide(ui, out.back() + "…", width, font, weight);
+    return out;
 }
 
 // 按【高度】截断多行文本：先量全文，超了就二分码点前缀补省略号
@@ -241,8 +303,13 @@ int draw_grid(aino::Ui& ui, App& app, const std::vector<Vod>& items, const Rect&
     // 滚轮一格是 44px 的硬跳变，看起来就是"卡"。把显示偏移按 0.35 缓动追上去，
     // 中间补几帧，观感变成连续滑动；追平后不再请求帧，回到空闲 0% CPU。
     static float anim = 0.0f;
+    static float last_y = -1.0f, last_h = -1.0f;
     const float target = sc.y();
-    if (reset) anim = target;
+    // 换页/换源时视口高度和 y 会变：这时直接吸附，别把上一屏的缓动余量带过来
+    if (reset || std::fabs(view.y - last_y) > 0.5f || std::fabs(view.h - last_h) > 0.5f)
+        anim = target;
+    last_y = view.y;
+    last_h = view.h;
     if (std::fabs(target - anim) > 0.4f) {
         anim += (target - anim) * 0.35f;
         ui.request_next_frame();
@@ -310,7 +377,16 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, bool reset
     for (const auto& s : app.sources) names.push_back(s.enabled ? s.name : (s.name + "（已停用）"));
     if (names.empty()) names.push_back("没有可用的源");
     const float ctl = narrow ? 32.0f : 28.0f;
-    std::vector<std::string> cats(kCategories, kCategories + kCategoryCount);
+
+    // 分类用当前源自己上报的那一份：每个站叫法和数量都不一样，
+    // 以前写死「电影/剧集/综艺/动漫」，点了站点没有的分类等于没带参数，
+    // 返回的还是全部内容 —— 看起来就是"分类没用"。
+    std::vector<std::string> cats{"全部"};
+    if (const Source* cur_src = app.current_source())
+        for (const auto& c : cur_src->cats) cats.push_back(c.name);
+    if (app.category < 0 || app.category >= int(cats.size())) app.category = 0;
+    // 分类太多时用下拉，别把一排按钮挤成省略号
+    const bool cat_dropdown = cats.size() > size_t(narrow ? 4 : 6);
 
     if (narrow) {
         if (ui.select(names, &idx, Rect(area.x, y, area.w, ctl))) {
@@ -320,8 +396,14 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, bool reset
             ui.request_next_frame();
         }
         y += ctl + 8.0f;
-        Rect seg(area.x, y, area.w, ctl);
-        if (ui.segmented(cats, &app.category, seg, Style().font(12.0f))) {
+        if (cat_dropdown) {
+            int ci = app.category;
+            if (ui.select(cats, &ci, Rect(area.x, y, area.w, ctl))) {
+                app.category = ci;
+                app.load_home(true);
+                ui.request_next_frame();
+            }
+        } else if (ui.segmented(cats, &app.category, Rect(area.x, y, area.w, ctl), Style().font(12.0f))) {
             app.load_home(true);
             ui.request_next_frame();
         }
@@ -335,8 +417,16 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, bool reset
             app.load_home(true);
             ui.request_next_frame();
         }
-        const Rect seg(row.x + 14.0f, row.y, std::min(360.0f, row.w - 14.0f), row.h);
-        if (ui.segmented(cats, &app.category, seg)) {
+        const float cw = cat_dropdown ? 190.0f : std::min(430.0f, row.w - 14.0f);
+        const Rect seg(row.x + 14.0f, row.y, cw, row.h);
+        if (cat_dropdown) {
+            int ci = app.category;
+            if (ui.select(cats, &ci, seg)) {
+                app.category = ci;
+                app.load_home(true);
+                ui.request_next_frame();
+            }
+        } else if (ui.segmented(cats, &app.category, seg)) {
             app.load_home(true);
             ui.request_next_frame();
         }
@@ -347,7 +437,14 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, bool reset
     Rect view(area.x, y, area.w, std::max(80.0f, area.bottom() - y - footer));
     int clicked = -1;
     if (app.items.empty() && !app.list_loading) {
-        ui.empty_state("这个分类还没有内容", "换个分类或换一个源试试", view, Style());
+        const Source* cur_src = app.current_source();
+        if (!cur_src || !cur_src->alive) {
+            ui.empty_state("这个源暂时连不上", "正在自动换源；也可以点左侧其它源", view, Style());
+        } else if (cur_src->cats.empty()) {
+            ui.empty_state("这个源没有上报分类", "看看「全部」里有没有内容", view, Style());
+        } else {
+            ui.empty_state("这个分类还没有内容", "换个分类，或试试左侧别的源", view, Style());
+        }
     } else {
         draw_grid(ui, app, app.items, view, narrow, app.list_loading, reset, &clicked);
     }
@@ -427,6 +524,72 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 }
 
+// ---------------------------------------------------------------- 榜单
+
+void page_charts(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& st) {
+    const auto& th = ui.theme();
+    float used = 0.0f;
+    page_title(ui, area, "榜单", "豆瓣口碑 · 院线正在上映 · Netflix 热播；点一部自动跨源找片源", &used);
+    float y = area.y + used;
+
+    std::vector<std::string> tabs{chart_title(0), chart_title(1), chart_title(2)};
+    const Rect seg(area.x, y, narrow ? area.w : 460.0f, narrow ? 32.0f : 28.0f);
+    if (ui.segmented(tabs, &app.chart_tab, seg, Style().font(12.0f))) {
+        app.load_chart(app.chart_tab, false);
+        ui.request_next_frame();
+    }
+    y += seg.h + 10.0f;
+
+    if (app.chart_tab < 0 || app.chart_tab >= kChartTabs) app.chart_tab = 0;
+    const int tab = app.chart_tab;
+    const std::vector<Vod>& items = app.charts[tab];
+
+    if (items.empty() && app.chart_time[tab] == 0 && !app.chart_busy[tab]) app.load_chart(tab, false);
+
+    if (app.finding) {
+        ui.spinner(Rect(area.x, y + 1.0f, 16.0f, 16.0f), Style());
+        ui.muted_text("正在各源找《" + app.finding_name + "》…",
+                      Rect(area.x + 22.0f, y, area.w - 22.0f, 18.0f),
+                      Style().font(11.5f).color(th.label3));
+    } else if (!app.chart_note[tab].empty()) {
+        ui.muted_text(app.chart_note[tab], Rect(area.x, y, area.w, 18.0f),
+                      Style().font(11.5f).color(th.label3));
+    }
+    y += 22.0f;
+
+    Rect view(area.x, y, area.w, std::max(80.0f, area.bottom() - y));
+    if (items.empty()) {
+        if (app.chart_busy[tab]) {
+            const Grid g = grid_for(view.w, narrow);
+            for (int r = 0; r < 2; ++r)
+                for (int c = 0; c < g.cols; ++c) {
+                    const Rect b(view.x + float(c) * (g.cw + g.gap),
+                                 view.y + float(r) * (g.ch + g.gap), g.cw, g.ch);
+                    ui.skeleton(Rect(b.x, b.y, g.cw, g.cw * 1.5f), Style().corner(kPosterRadius));
+                    ui.skeleton(Rect(b.x, b.y + g.cw * 1.5f + 6.0f, g.cw * 0.7f, 14.0f),
+                                Style().corner(4));
+                }
+        } else {
+            ui.empty_state("榜单没取到", app.chart_note[tab].empty() ? "检查网络后重试" : app.chart_note[tab],
+                           view, Style());
+            if (ui.button("重新获取", Rect(area.x, y + 96.0f, 110.0f, 30.0f),
+                          Style().secondary().font(12.0f))) {
+                app.load_chart(tab, true);
+                ui.request_next_frame();
+            }
+        }
+        return;
+    }
+
+    int clicked = -1;
+    draw_grid(ui, app, items, view, narrow, app.chart_busy[tab], st.reset_scroll, &clicked);
+    if (clicked >= 0) {
+        const Vod& v = items[size_t(clicked)];
+        app.find_and_open(v.name, v.year);
+        ui.request_next_frame();
+    }
+}
+
 // ---------------------------------------------------------------- 详情
 
 int history_index(const App& app, const Vod& v) {
@@ -437,22 +600,41 @@ int history_index(const App& app, const Vod& v) {
 
 void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& st) {
     const auto& th = ui.theme();
+    // 简介展开是"这一部"的状态：换片必须收起，否则下一部一进来就是展开的
+    if (st.detail_key != app.cur.src + "|" + app.cur.id) {
+        st.detail_key = app.cur.src + "|" + app.cur.id;
+        st.detail_expanded = false;
+    }
     const float pw = narrow ? 104.0f : 190.0f;
     const float ph = pw * 1.5f;
 
     const std::string body = app.cur.content.empty() ? app.cur.sub : app.cur.content;
     const float info_w = std::max(80.0f, area.w - pw - 20.0f);
-    const Style body_style = Style().font(narrow ? 12.0f : 12.5f).wrap_text().color(th.label2);
-    const float body_h_full = body.empty() ? 0.0f : ui.text_height(body, info_w, body_style);
+    const float body_font = narrow ? 12.0f : 12.5f;
+    const Style body_style = Style().font(body_font).color(th.label2);
+    const float line_h = ui.line_height(body_font);
     const float body_cap = narrow ? 58.0f : 108.0f;
-    const bool can_expand = body_h_full > body_cap + 1.0f;
-    const float body_h = can_expand && !st.detail_expanded ? body_cap : body_h_full;
-    const std::string body_show = fit_text(ui, body, info_w, body_style, body_h);
+    const size_t cap_lines = std::max<size_t>(1, size_t(body_cap / std::max(1.0f, line_h)));
+    const std::vector<std::string>& all_lines =
+        body.empty() ? std::vector<std::string>() : wrap_lines(ui, body, info_w, body_font);
+    const bool can_expand = all_lines.size() > cap_lines;
+    const std::vector<std::string> body_lines =
+        take_lines(ui, all_lines, (can_expand && !st.detail_expanded) ? cap_lines : all_lines.size(),
+                   info_w, body_font);
+    const float body_h = float(body_lines.size()) * line_h;
 
-    // 内容总高
+    // 内容总高：把①标题②元信息③主演④简介⑤操作行⑥状态行的高度累加成同一个数，
+    // 绘制时也按同一串高度前进。以前这里各写各的常量，简介一长就压到按钮上。
     const int hi = history_index(app, app.cur);
-    const float info_h = (narrow ? 28.0f : 34.0f) + 20.0f + (app.cur.actor.empty() ? 0.0f : 18.0f) +
-                         body_h + 36.0f + 18.0f;
+    const float title_h = narrow ? 26.0f : 32.0f;
+    const float meta_h = 18.0f;
+    const float actor_h = app.cur.actor.empty() ? 0.0f : 22.0f;
+    const float more_h = can_expand ? 20.0f : 0.0f;
+    const float body_block = body_h > 0.0f ? body_h + 4.0f + more_h : 0.0f;
+    const bool has_play = hi >= 0 || (!app.cur.routes.empty() && !app.cur.routes[0].eps.empty());
+    const float act_h = 38.0f;
+    const float status_h = app.status.empty() ? 0.0f : 18.0f;
+    const float info_h = title_h + 2.0f + meta_h + 2.0f + actor_h + body_block + act_h + status_h;
     float head_h = std::max(ph, info_h);
     float routes_h = app.cur.routes.empty() ? 0.0f : 40.0f;
     int ep_cols = narrow ? 4 : 8;
@@ -486,20 +668,22 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         const Rect info(area.x + pw + 20.0f, y, info_w, head_h);
         float iy = info.y;
         ui.heading(elide(ui, app.cur.name, info.w, narrow ? 18.0f : 24.0f, 700),
-                   Rect(info.x, iy, info.w, narrow ? 26.0f : 32.0f),
+                   Rect(info.x, iy, info.w, title_h),
                    Style().font(narrow ? 18.0f : 24.0f).bold());
-        iy += narrow ? 28.0f : 34.0f;
-        ui.label(elide(ui, meta_line(app.cur), info.w, 12.0f), Rect(info.x, iy, info.w, 18.0f),
+        iy += title_h + 2.0f;
+        ui.label(elide(ui, meta_line(app.cur), info.w, 12.0f), Rect(info.x, iy, info.w, meta_h),
                  Style().font(12.0f).color(th.label3));
-        iy += 20.0f;
-        if (!app.cur.actor.empty()) {
-            ui.label(elide(ui, "主演 " + app.cur.actor, info.w, 11.5f), Rect(info.x, iy, info.w, 16.0f),
+        iy += meta_h + 2.0f;
+        if (actor_h > 0.0f) {
+            ui.label(elide(ui, "主演 " + app.cur.actor, info.w, 11.5f), Rect(info.x, iy, info.w, actor_h),
                      Style().font(11.5f).color(th.label3));
-            iy += 18.0f;
+            iy += actor_h;
         }
         if (body_h > 0.0f) {
-            ui.label(body_show, Rect(info.x, iy, info.w, body_h), body_style);
-            iy += body_h + 2.0f;
+            for (size_t i = 0; i < body_lines.size(); ++i)
+                ui.label(body_lines[i], Rect(info.x, iy + float(i) * line_h, info.w, line_h),
+                         body_style);
+            iy += body_h;
             if (can_expand) {
                 const Rect more(info.x, iy, 96.0f, 20.0f);
                 ui.label(st.detail_expanded ? "收起" : "展开全部", more,
@@ -514,7 +698,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         }
         // 操作行
         {
-            Rect act(info.x, iy, info.w, 32.0f);
+            Rect act(info.x, iy, info.w, 30.0f);
             const bool fav = app.is_fav(app.cur.src, app.cur.id);
             if (ui.button(fav ? "★ 已收藏" : "☆ 收藏", Rect(act.x, act.y, 96.0f, act.h),
                           Style().secondary().font(12.0f))) {
@@ -522,16 +706,16 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                 ui.request_next_frame();
             }
             const float bx = act.x + 104.0f;
-            if (hi >= 0) {
-                if (ui.button("继续 " + app.hist[size_t(hi)].ep, Rect(bx, act.y, 132.0f, act.h),
+            if (has_play) {
+                const std::string label =
+                    hi >= 0 ? ("继续 " + app.hist[size_t(hi)].ep)
+                            : ("播放 " + app.cur.routes[0].eps[0].name);
+                if (ui.button(elide(ui, label, 124.0f, 12.0f), Rect(bx, act.y, 132.0f, act.h),
                               Style().primary().font(12.0f))) {
-                    app.play_url_direct(app.hist[size_t(hi)].url, app.hist[size_t(hi)].ep);
-                    ui.request_next_frame();
-                }
-            } else if (!app.cur.routes.empty() && !app.cur.routes[0].eps.empty()) {
-                if (ui.button("播放 " + app.cur.routes[0].eps[0].name, Rect(bx, act.y, 132.0f, act.h),
-                              Style().primary().font(12.0f))) {
-                    app.play(0, 0);
+                    if (hi >= 0)
+                        app.play_url_direct(app.hist[size_t(hi)].url, app.hist[size_t(hi)].ep);
+                    else
+                        app.play(0, 0);
                     ui.request_next_frame();
                 }
             }
@@ -543,12 +727,11 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                     open_external(app.cur.routes[size_t(app.detail_route)].eps[0].url);
                 }
             }
-            iy += 38.0f;
-            if (!app.status.empty()) {
-                ui.label(elide(ui, app.status, info.w, 11.0f),
-                         Rect(info.x, iy, info.w, 16.0f), Style().font(11.0f).color(th.label3));
-                iy += 18.0f;
-            }
+            iy += act_h;
+        }
+        if (status_h > 0.0f) {
+            ui.label(elide(ui, app.status, info.w, 11.0f), Rect(info.x, iy, info.w, status_h),
+                     Style().font(11.0f).color(th.label3));
         }
         y += head_h + 16.0f;
 
@@ -715,7 +898,8 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
 
     const float row_h = app.sources.size() > 12 ? 40.0f : 46.0f;
     const float sources_h = 46.0f + float(app.sources.size()) * row_h;
-    const float total = 100.0f + 92.0f + 44.0f + sources_h + 122.0f + 96.0f + 130.0f + 60.0f;
+    const float feed_h = 68.0f + 20.0f * float(app.feeds.size());
+    const float total = 100.0f + 92.0f + 44.0f + sources_h + feed_h + 18.0f + 96.0f + 130.0f + 60.0f;
     auto sc = ui.scroll(Rect(area.x, top, area.w, area.bottom() - top), total);
     if (st.reset_scroll) sc.to(0.0f);
     float y = top - sc.y();
@@ -766,12 +950,14 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     }
 
     // 在线源清单
-    group("源清单（在线更新）");
+    group("源清单（多份清单合并）");
     {
-        const Rect c = card(104.0f);
+        const float fh = 20.0f * float(app.feeds.size());
+        const Rect c = card(68.0f + fh);
         const Rect r1 = row_at(c, 0, 36.0f);
-        ui.input(&app.feed_url, Rect(r1.x, r1.y + 4.0f, r1.w - 108.0f, 26.0f),
-                 Style().font(11.0f).hint("在线清单地址（JSON）"));
+        if (!app.feeds.empty())
+            ui.input(&app.feeds[0].url, Rect(r1.x, r1.y + 4.0f, r1.w - 108.0f, 26.0f),
+                     Style().font(11.0f).hint("主清单地址（JSON）"));
         if (app.feed_busy) {
             ui.spinner(Rect(r1.right() - 100.0f, r1.y + 8.0f, 18.0f, 18.0f), Style());
             ui.muted_text("更新中…", Rect(r1.right() - 76.0f, r1.y + 4.0f, 76.0f, 26.0f),
@@ -781,7 +967,21 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             app.refresh_sources_online(true);
             ui.request_next_frame();
         }
-        char when[64] = "从未更新";
+        float fy = c.y + 44.0f;
+        for (size_t i = 0; i < app.feeds.size(); ++i) {
+            const App::Feed& f = app.feeds[i];
+            const bool running = app.feed_busy;
+            const bool good = f.ok && !running;
+            const Color dot = running ? th.label4 : (good ? Color(46, 168, 92, 255) : Color(214, 96, 84, 255));
+            ui.fill_circle(c.x + 20.0f, fy + 9.0f, 3.0f, dot);
+            std::string line = host_of(f.url);
+            if (i == 0) line += "（主）";
+            line += " · " + (running ? std::string("拉取中…") : (good ? f.note : ("不可用：" + f.note)));
+            ui.muted_text(elide(ui, line, c.w - 46.0f, 11.0f), Rect(c.x + 32.0f, fy, c.w - 46.0f, 18.0f),
+                          Style().font(11.0f).color(good || running ? th.label3 : Color(214, 96, 84, 255)));
+            fy += 20.0f;
+        }
+        char when[80] = "从未更新";
         if (app.feed_time > 0) {
             const std::time_t t = static_cast<std::time_t>(app.feed_time);
             std::tm tmv{};
@@ -790,18 +990,16 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
 #else
             localtime_r(&t, &tmv);
 #endif
-            std::snprintf(when, sizeof when, "%02d-%02d %02d:%02d 更新 · %d 个源", tmv.tm_mon + 1,
-                          tmv.tm_mday, tmv.tm_hour, tmv.tm_min, app.feed_count);
+            std::snprintf(when, sizeof when, "%02d-%02d %02d:%02d 更新 · 合并 %d 源（去重 %d）",
+                          tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, app.feed_count,
+                          app.feed_dup);
         }
         const std::string when_s(when);
         const std::string note = app.feed_note.empty() ? when_s : (when_s + " · " + app.feed_note);
         ui.muted_text(elide(ui, note, c.w - 28.0f, 11.0f),
-                      Rect(c.x + 14.0f, c.y + 46.0f, c.w - 28.0f, 18.0f),
-                      Style().font(11.0f).color(th.label3));
-        ui.muted_text("改地址后点「立即更新」；清单拉不到时继续用本地列表，不影响使用。",
-                      Rect(c.x + 14.0f, c.y + 66.0f, c.w - 28.0f, 18.0f),
+                      Rect(c.x + 14.0f, fy + 2.0f, c.w - 28.0f, 18.0f),
                       Style().font(11.0f).color(th.label4));
-        y += 104.0f + 18.0f;
+        y += 68.0f + fh + 18.0f;
     }
 
     // 数据源
@@ -815,9 +1013,10 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             const bool active = int(i) == app.source_idx;
             ui.label((active ? "● " : "○ ") + s.name, Rect(r.x, r.y, 140.0f, r.h),
                      Style().font(12.5f).weight(active ? 600 : 400).color(active ? th.tint : th.label));
-            const std::string state = !s.enabled ? "已停用" : (s.groups[0].empty() ? "未探测" : "可用");
-            ui.muted_text(state, Rect(r.x + 150.0f, r.y, 80.0f, r.h),
-                          Style().font(11.0f).color(s.enabled && !s.groups[0].empty() ? th.green : th.label3));
+            const std::string state =
+                !s.enabled ? "已停用" : (s.cats.empty() ? "未探测" : std::to_string(s.cats.size()) + " 个分类");
+            ui.muted_text(state, Rect(r.x + 150.0f, r.y, 96.0f, r.h),
+                          Style().font(11.0f).color(s.enabled && !s.cats.empty() ? th.green : th.label3));
             bool on = s.enabled;
             if (ui.toggle(&on, Rect(r.right() - 46.0f, r.y + (row_h - 24.0f) * 0.5f, 44.0f, 24.0f))) {
                 s.enabled = on;
@@ -893,7 +1092,8 @@ void draw_sidebar(aino::Ui& ui, App& app, const Rect& box) {
     y += 58.0f;
 
     struct Nav { const char* text; Page page; };
-    const Nav navs[] = {{"发现", Page::Home}, {"搜索", Page::Search}, {"我的", Page::Library}, {"设置", Page::Settings}};
+    const Nav navs[] = {{"发现", Page::Home},  {"榜单", Page::Charts}, {"搜索", Page::Search},
+                        {"我的", Page::Library}, {"设置", Page::Settings}};
     for (const Nav& n : navs) {
         const Rect r(box.x + 10.0f, y, box.w - 20.0f, 34.0f);
         if (ui.nav_item(n.text, app.page == n.page, r, Style().font(13.0f))) {
@@ -910,17 +1110,32 @@ void draw_sidebar(aino::Ui& ui, App& app, const Rect& box) {
     y += 22.0f;
     int online = 0;
     for (const auto& s : app.sources)
-        if (s.enabled && !s.groups[0].empty()) ++online;
+        if (s.enabled && !s.cats.empty()) ++online;
     ui.label(std::to_string(online) + " / " + std::to_string(app.sources.size()) + " 个源已就绪",
              Rect(box.x + 22.0f, y, box.w - 40.0f, 18.0f), Style().font(11.0f).color(th.label3));
     y += 26.0f;
-    for (const auto& s : app.sources) {
+    for (size_t i = 0; i < app.sources.size(); ++i) {
         if (y + 20.0f > box.bottom() - 10.0f) break;
-        const bool ok = s.enabled && !s.groups[0].empty();
+        const Source& s = app.sources[i];
+        const bool ok = s.enabled && !s.cats.empty();
+        const Rect row(box.x + 14.0f, y - 2.0f, box.w - 28.0f, 20.0f);
+        const bool active = int(i) == app.source_idx;
+        if (ui.hovered(row) && s.enabled) {
+            ui.fill_rect(row, th.is_dark() ? Color(255, 255, 255, 10) : Color(0, 0, 0, 6), 6.0f);
+        }
+        if (active) ui.fill_rect(row, th.tint.with_alpha(th.is_dark() ? 34 : 22), 6.0f);
         ui.fill_circle(box.x + 27.0f, y + 8.0f, 3.5f,
                        !s.enabled ? th.label4 : (ok ? th.green : th.orange));
         ui.label(elide(ui, s.name, box.w - 70.0f, 11.5f), Rect(box.x + 38.0f, y, box.w - 70.0f, 16.0f),
-                 Style().font(11.5f).color(th.label2));
+                 Style().font(11.5f).color(active ? th.tint : th.label2).weight(active ? 600 : 400));
+        // 侧栏直接切源：以前这里只是展示，想换源得回首页拉下拉
+        if (s.enabled && tap(ui, row)) {
+            app.source_idx = int(i);
+            app.category = 0;
+            if (app.page != Page::Home) app.go(Page::Home);
+            app.load_home(true);
+            ui.request_next_frame();
+        }
         y += 20.0f;
     }
 }
@@ -931,9 +1146,11 @@ void draw_tabbar(aino::Ui& ui, App& app, const Rect& box) {
     ui.separator(Rect(box.x, box.y, box.w, 1.0f), Style());
 
     struct Tab { const char* text; Page page; };
-    const Tab tabs[] = {{"发现", Page::Home}, {"搜索", Page::Search}, {"我的", Page::Library}, {"设置", Page::Settings}};
-    const float w = box.w / 4.0f;
-    for (int i = 0; i < 4; ++i) {
+    const Tab tabs[] = {{"发现", Page::Home},   {"榜单", Page::Charts}, {"搜索", Page::Search},
+                        {"我的", Page::Library}, {"设置", Page::Settings}};
+    const int kTabs = int(sizeof(tabs) / sizeof(tabs[0]));
+    const float w = box.w / float(kTabs);
+    for (int i = 0; i < kTabs; ++i) {
         const Rect r(box.x + float(i) * w, box.y, w, box.h);
         const bool active = app.page == tabs[i].page;
         const Color fg = active ? th.tint : th.label3;
@@ -979,6 +1196,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
             case Page::Search: vk = "s|" + app.keyword; break;
             case Page::Detail: vk = "d|" + app.cur.src + "|" + app.cur.id; break;
             case Page::Library: vk = "l|" + std::to_string(st.lib_tab); break;
+            case Page::Charts: vk = "c|" + std::to_string(app.chart_tab); break;
             default: vk = "cfg"; break;
         }
         if (vk != st.view_key) {
@@ -1014,6 +1232,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
             case Page::Detail: page_detail(ui, app, body, true, st); break;
             case Page::Library: page_library(ui, app, body, true, st); break;
             case Page::Settings: page_settings(ui, app, body, true, st); break;
+            case Page::Charts: page_charts(ui, app, body, true, st); break;
         }
         draw_tabbar(ui, app, tabbar);
     } else {
@@ -1027,6 +1246,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
             case Page::Detail: page_detail(ui, app, body, false, st); break;
             case Page::Library: page_library(ui, app, body, false, st); break;
             case Page::Settings: page_settings(ui, app, body, false, st); break;
+            case Page::Charts: page_charts(ui, app, body, false, st); break;
         }
         draw_sidebar(ui, app, side);
     }

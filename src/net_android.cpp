@@ -99,7 +99,7 @@ std::string from_jbytes(JNIEnv* env, jbyteArray arr) {
 
 void platform_init(void* handle) { g_activity = static_cast<ANativeActivity*>(handle); }
 
-Resp http_get_text(const std::string& url, int) {
+Resp http_get_text(const std::string& url, int, const std::string&) {
     Resp r;
     JniScope jni;
     if (!jni.ok()) {
@@ -124,13 +124,35 @@ Resp http_get_text(const std::string& url, int) {
     return r;
 }
 
-bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int) {
+// 两参数版本：下载海报时带 Referer（豆瓣图片没有 Referer 直接 403）
+jbyteArray call_bytes2(JNIEnv* env, jclass cls, const char* method, const std::string& a,
+                       const std::string& b) {
+    jmethodID mid = env->GetStaticMethodID(cls, method, "(Ljava/lang/String;Ljava/lang/String;)[B");
+    if (!mid) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    jstring ja = env->NewStringUTF(a.c_str());
+    jstring jb = env->NewStringUTF(b.c_str());
+    auto* result = static_cast<jbyteArray>(env->CallStaticObjectMethod(cls, mid, ja, jb));
+    if (ja) env->DeleteLocalRef(ja);
+    if (jb) env->DeleteLocalRef(jb);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return nullptr;
+    }
+    return result;
+}
+
+bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int,
+                    const std::string& referer) {
     out.clear();
     JniScope jni;
     if (!jni.ok()) return false;
     jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
     if (!cls) return false;
-    jbyteArray arr = call_bytes(jni.env, cls, "getBytes", url);
+    jbyteArray arr = referer.empty() ? call_bytes(jni.env, cls, "getBytes", url)
+                                     : call_bytes2(jni.env, cls, "getBytes", url, referer);
     jni.env->DeleteLocalRef(cls);
     if (!arr) return false;
     const jsize n = jni.env->GetArrayLength(arr);

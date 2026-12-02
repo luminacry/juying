@@ -8,6 +8,8 @@
     "src/app.cpp",
     "src/api.cpp",
     "src/ui.cpp",
+    "src/feed.cpp",
+    "src/douban.cpp",
     "src/stream.cpp",
     "src/net_android.cpp"
   ],

@@ -207,14 +207,17 @@ void downscale(RawImage& img, int max_width) {
 
 }  // namespace
 
-Resp http_get_text(const std::string& url, int timeout_ms) {
+Resp http_get_text(const std::string& url, int timeout_ms, const std::string& referer) {
     // 本机常年挂着代理，偶发 TLS 断流/隧道失败很常见：传输层失败重试一次，
     // HTTP 4xx/5xx 不重试（那是服务端明确拒绝）。
     Resp r;
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::vector<uint8_t> raw;
         r = Resp();
-        if (http_fetch(url, raw, timeout_ms, r.status, r.err)) {
+        std::wstring extra;
+        if (!referer.empty()) extra = L"Referer: " + widen(referer) + L"\r\n";
+        if (http_fetch(url, raw, timeout_ms, r.status, r.err,
+                       extra.empty() ? nullptr : extra.c_str())) {
             r.body = to_utf8(raw);
             if (!r.ok() && r.err.empty()) r.err = "HTTP " + std::to_string(r.status);
             return r;
@@ -226,10 +229,14 @@ Resp http_get_text(const std::string& url, int timeout_ms) {
     return r;
 }
 
-bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms) {
+bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms,
+                    const std::string& referer) {
     int status = 0;
     std::string err;
-    if (!http_fetch(url, out, timeout_ms, status, err)) return false;
+    std::wstring extra;
+    if (!referer.empty()) extra = L"Referer: " + widen(referer) + L"\r\n";
+    if (!http_fetch(url, out, timeout_ms, status, err, extra.empty() ? nullptr : extra.c_str()))
+        return false;
     return status >= 200 && status < 300 && !out.empty();
 }
 
