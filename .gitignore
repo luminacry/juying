@@ -1,6 +1,27 @@
-/.workbuddy
-/.build
-/.build
+/.workbuddy/
+
+# ---------- 构建产物：一律不进版本库 ----------
+# 桌面 MSVC + Ninja
+/build/
+/.build/
+
+# 安卓 build_apk.py 的中间产物与成品
+/android/build/
+*.apk
+*.aab
+
+# CMake / Ninja / MSVC 中间文件（防止换了构建目录名又漏进来）
+CMakeCache.txt
+CMakeFiles/
+*.ninja
+.ninja_deps
+.ninja_log
+*.o
+*.obj
+*.so
+*.lib
+*.pdb
+*.ilk
 
 # OS files
 .DS_Store
@@ -25,6 +46,8 @@ Desktop.ini
 !.env.example
 
 # Common generated files
+__pycache__/
+*.pyc
 coverage/
 dist/
 *.tsbuildinfo

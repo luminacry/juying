@@ -1,4 +1,4 @@
-﻿package dev.aino.bridge;
+package dev.aino.bridge;
 
 import android.content.Context;
 import android.content.Intent;
