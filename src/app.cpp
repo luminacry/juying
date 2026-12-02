@@ -20,6 +20,42 @@
 namespace jy {
 namespace {
 
+// 把图缩放到精确的目标像素尺寸。只做一次（下载线程里），换来绘制时的
+// 1:1 贴图快路径 —— 否则每帧都要对全屏像素做双线性重采样。
+void resize_bilinear(RawImage& img, int w, int h) {
+    if (w <= 0 || h <= 0 || img.w <= 0 || img.h <= 0) return;
+    if (img.w == w && img.h == h) return;
+    std::vector<uint8_t> dst(size_t(w) * size_t(h) * 4u);
+    const double sx = double(img.w) / double(w);
+    const double sy = double(img.h) / double(h);
+    for (int y = 0; y < h; ++y) {
+        const double fy = std::max(0.0, (y + 0.5) * sy - 0.5);
+        const int y0 = int(fy);
+        const int y1 = std::min(img.h - 1, y0 + 1);
+        const float wy = float(fy - y0);
+        for (int x = 0; x < w; ++x) {
+            const double fx = std::max(0.0, (x + 0.5) * sx - 0.5);
+            const int x0 = int(fx);
+            const int x1 = std::min(img.w - 1, x0 + 1);
+            const float wx = float(fx - x0);
+            const uint8_t* p00 = &img.rgba[(size_t(y0) * img.w + x0) * 4u];
+            const uint8_t* p10 = &img.rgba[(size_t(y0) * img.w + x1) * 4u];
+            const uint8_t* p01 = &img.rgba[(size_t(y1) * img.w + x0) * 4u];
+            const uint8_t* p11 = &img.rgba[(size_t(y1) * img.w + x1) * 4u];
+            uint8_t* d = &dst[(size_t(y) * w + x) * 4u];
+            for (int c = 0; c < 4; ++c) {
+                const float v = p00[c] * (1 - wx) * (1 - wy) + p10[c] * wx * (1 - wy) +
+                                p01[c] * (1 - wx) * wy + p11[c] * wx * wy;
+                d[c] = uint8_t(std::max(0.0f, std::min(255.0f, v + 0.5f)));
+            }
+        }
+    }
+    img.w = w;
+    img.h = h;
+    img.rgba.swap(dst);
+}
+
+
 // 内置源：2026-12 实测可用（苹果CMS v10 标准接口）。可在设置页自行增删。
 struct Seed {
     const char* key;
@@ -111,15 +147,15 @@ int year_num(const std::string& y) {
 
 // ---------------------------------------------------------------- PosterCache
 
-void PosterCache::request(const std::string& url, int px_w) {
-    const std::string key = url + "#" + std::to_string(px_w);
+void PosterCache::request(const std::string& url, int px_w, int px_h) {
+    const std::string key = url + "#" + std::to_string(px_w) + "x" + std::to_string(px_h);
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (map_.count(key) || pending_.count(key)) return;
         pending_[key] = true;
         ++inflight_;
     }
-    std::thread([this, url, px_w, key] {
+    std::thread([this, url, px_w, px_h, key] {
         std::vector<uint8_t> bytes;
         RawImage raw;
         std::shared_ptr<aino::Image> img;
@@ -141,6 +177,9 @@ void PosterCache::request(const std::string& url, int px_w) {
                 raw.h = ch;
                 raw.rgba.swap(cropped);
             }
+            // 缩放到精确的目标像素：这样 draw_image 能走 1:1 快路径
+            resize_bilinear(raw, std::max(1, px_w), std::max(1, px_h));
+
             // 圆角做进像素里：draw_image 只吃矩形，靠 alpha 让背景透出来
             {
                 const float r = std::max(6.0f, float(raw.w) * 0.045f);
@@ -192,9 +231,9 @@ void PosterCache::request(const std::string& url, int px_w) {
     }).detach();
 }
 
-std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int px_w) {
-    if (url.empty() || px_w <= 0) return nullptr;
-    const std::string key = url + "#" + std::to_string(px_w);
+std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int px_w, int px_h) {
+    if (url.empty() || px_w <= 0 || px_h <= 0) return nullptr;
+    const std::string key = url + "#" + std::to_string(px_w) + "x" + std::to_string(px_h);
     {
         std::lock_guard<std::mutex> lk(mu_);
         const auto it = map_.find(key);
@@ -203,7 +242,7 @@ std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int px_w) 
             return it->second;
         }
     }
-    request(url, px_w);
+    request(url, px_w, px_h);
     return nullptr;
 }
 

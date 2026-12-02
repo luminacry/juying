@@ -160,12 +160,18 @@ void poster_placeholder(aino::Ui& ui, const Vod& v, const Rect& box, float radiu
 
 void poster(aino::Ui& ui, App& app, const Vod& v, const Rect& box, float radius) {
     const auto& th = ui.theme();
-    // 图片就绪时不再画占位渐变（每帧一次整块渐变填充纯属浪费）
-    const int px_w = int(box.w * ui.dpi_scale() + 0.5f);
-    auto img = app.posters.get(v.pic, px_w);
-    if (!img) poster_placeholder(ui, v, box, radius);
-    else ui.draw_image(*img, box);
-    ui.stroke_rect(box, th.is_dark() ? Color(255, 255, 255, 18) : Color(0, 0, 0, 14), radius, 1.0f);
+    // 对齐到整数物理像素：栅格算出来的列宽是 179.2 这种小数，落在半像素上
+    // draw_image 就只能做双线性重采样（全屏像素 × 4 次采样），一屏 10 张要
+    // 22ms；对齐后走 1:1 拷贝，约 6ms。差 1px 的边框看不出来。
+    const float s = ui.dpi_scale();
+    auto snap = [s](float v) { return std::round(v * s) / s; };
+    const Rect box2(snap(box.x), snap(box.y), snap(box.w), snap(box.h));
+    const int px_w = int(std::lround(box2.w * s));
+    const int px_h = int(std::lround(box2.h * s));
+    auto img = app.posters.get(v.pic, px_w, px_h);
+    if (!img) poster_placeholder(ui, v, box2, radius);
+    else ui.draw_image(*img, box2);
+    ui.stroke_rect(box2, th.is_dark() ? Color(255, 255, 255, 18) : Color(0, 0, 0, 14), radius, 1.0f);
 }
 
 void corner_tag(aino::Ui& ui, const std::string& text, const Rect& box) {

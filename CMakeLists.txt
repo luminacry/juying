@@ -22,6 +22,8 @@ add_executable(juying WIN32
 target_include_directories(juying PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(MSVC)
+    # 图标 + 版本信息（rc.exe 由构建脚本补齐 SDK 路径）
+    target_sources(juying PRIVATE res/app.rc)
     target_compile_options(juying PRIVATE /utf-8 /EHsc /W3 /permissive-)
     # WIN32 子系统默认要 WinMain；这里仍用标准 main()，显式指定入口
     target_link_options(juying PRIVATE /ENTRY:mainCRTStartup)

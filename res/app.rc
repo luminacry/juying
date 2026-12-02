@@ -1,0 +1,30 @@
+#pragma code_page(65001)
+// Windows 资源：可执行文件图标与版本信息。
+// 图标 ID 固定为 1 —— aino 在 Windows 上按 MAKEINTRESOURCEW(1) 取窗口/任务栏图标，
+// 用同一个 ID 资源，资源管理器、任务栏和窗口标题栏就都是这一个图标。
+1 ICON "app.ico"
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEOS          0x40004L
+FILETYPE        0x1L
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "080404B0"
+        {
+            VALUE "CompanyName",      "juying"
+            VALUE "FileDescription",  "聚影 · 影视聚合播放器"
+            VALUE "FileVersion",      "0.1.0"
+            VALUE "InternalName",     "juying"
+            VALUE "OriginalFilename", "juying.exe"
+            VALUE "ProductName",      "聚影"
+            VALUE "ProductVersion",   "0.1.0"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x804, 1200
+    }
+}

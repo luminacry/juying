@@ -52,6 +52,7 @@ juying/
 │   ├── ui.h / ui.cpp        全部界面（桌面与移动共用一套绘制代码）
 │   └── …
 ├── tools/diag.cpp           诊断台：直接把「列表 → 详情 → 直链解析」跑一遍
+├── res/                     Windows 资源：app.ico（多尺寸）+ app.rc（图标、版本信息）
 ├── android/                 NativeActivity 打包工程（无 Gradle，aapt2 + d8 + apksigner）
 ├── screenshots/
 └── CMakeLists.txt           桌面构建
@@ -87,6 +88,10 @@ python android/build_apk.py --doctor    # 只查工具链
 
 需要 SDK Platform 35、Build-Tools、NDK 26+、CMake、JDK 17。首次构建会下载 FreeType 2.13.3 源码并校验 SHA256。
 
+桌面版的图标与版本信息编在 `res/app.rc` 里，图标资源 ID 固定为 **1** —— aino 在 Windows 上按
+`MAKEINTRESOURCEW(1)` 取窗口与任务栏图标，所以资源管理器、任务栏、标题栏三处是同一个图标。
+`.rc` 里加了 `#pragma code_page(65001)`，否则 rc.exe 按 ANSI 解 UTF-8，中文版本信息会报 RC2133。
+
 ## 源清单：不写死
 
 内置的那几个源只是**首次启动的兜底**。正常流程是：
@@ -100,26 +105,24 @@ python android/build_apk.py --doctor    # 只查工具链
 
 ## 滚动性能（实测）
 
-原来滚动一卡一卡的，量出来是**每帧 47ms**（≈20fps）。三处改动后降到 **12–17ms**：
+原来滚动一卡一卡的，量出来是**每帧 47ms**（≈20fps），现在 **17–22ms**（≈50fps）。
+根因在 aino 的 `draw_image`：每个目标像素都重算一遍逆矩阵，再做 3 次浮点除法
+（把预乘累加还原成直通 alpha）。这段已经**在 aino 仓库里修掉并推送**（见下），
+聚影这边只剩两处配合：
 
-| 改动 | 说明 | 效果 |
+| 改动 | 位置 | 效果 |
 |---|---|---|
-| 海报贴图走轴对齐快路径 | `aino.hpp` 里的 `draw_image` 每像素都做逆矩阵 + 双线性 4 点采样；列表海报全是轴对齐且解码时已按目标像素预缩放，改成定点步进 + 最近邻 + alpha 混合 | 38ms → 6ms |
-| 海报按目标像素预缩放缓存 | 解码阶段直接解到屏幕上的物理像素宽（`px_w = box.w × dpi`），不再每帧缩放；有图时不再画占位渐变 | 同上 |
-| 文字截断不再逐字测量 | `elide()` 原来每个字符调一次 `text_width`（= 一次字形布局），改成对前缀长度二分 + 结果缓存 | 每帧省几百次布局 |
+| 海报按目标物理像素预缩放（一次，下载线程里） | `app.cpp` `PosterCache` | 绘制时源与目标同尺寸 |
+| 海报矩形对齐到整数物理像素 | `ui.cpp` `poster()` | 栅格列宽是 179.2 这类小数，落在半像素上就无法 1:1 贴图 |
+| 文字截断不再逐字测量 | `ui.cpp` `elide()` | 原来每字一次字形布局，改前缀二分 + 缓存 |
 
-另外把滚轮的 44px 硬跳变改成 0.35 缓动追上，观感从"一格一跳"变成连续滑动，追平后停止请求帧（空闲仍 0% CPU）。
+aino 侧的修复（`perf(render)`，main 332bdee / Android f0c3653）：
+逆变换提到循环外按行增量推进；四邻域都不透明时省掉反预乘的 3 次除法；
+目标与源 1:1 整数对齐时双线性权重退化为 (1,0,0,0)，跳过滤波直接拷贝。
+同机基准：缩放贴图 45.4ms → 21.6ms，1:1 贴图 45.4ms → 6.5ms。
 
-复测方法：`JUYING_TIMING=1 JUYING_STRESS=1 ./build/juying.exe`，结果写到 `%LOCALAPPDATA%\JuYing\timing.log`。
-
-## 对 aino.hpp 的本地补丁
-
-`aino.hpp` 里改了一处，**升级上游时需要重新应用**（搜索 `局部补丁（聚影）`）：
-
-- `Ui::draw_image()` 增加轴对齐快速路径（定点步进 + 最近邻 + alpha 混合），替代原有的
-  逐像素逆矩阵变换 + 双线性采样。语义不变（仍然尊重裁剪区、alpha 混合），只是不再重采样。
-
-不做这个补丁的话，一屏 10 张海报就是 38ms/帧，滚动必然卡。
+复测方法：`JUYING_TIMING=1 JUYING_STRESS=1 ./build/juying.exe`，结果写到
+`%LOCALAPPDATA%\JuYing\timing.log`。
 
 ## 交互约定（踩过的坑都在这）
 

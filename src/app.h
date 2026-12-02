@@ -41,14 +41,14 @@ class PosterCache {
 public:
     // px_w：海报在屏幕上的**物理像素宽**。按目标尺寸预缩放并缓存，
     // 绘制时就能走 1:1 贴图（否则每帧都要双线性重采样，一屏 10 张要 38ms）。
-    std::shared_ptr<aino::Image> get(const std::string& url, int px_w);
+    std::shared_ptr<aino::Image> get(const std::string& url, int px_w, int px_h);
     void clear();
     int count() const;
     void set_waker(std::function<void()> w) { waker_ = std::move(w); }
     void set_limit(int n) { limit_ = n; }
 
 private:
-    void request(const std::string& url, int px_w);
+    void request(const std::string& url, int px_w, int px_h);
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<aino::Image>> map_;

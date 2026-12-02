@@ -2246,6 +2246,9 @@ public:
      * @param image 调用期间借用的有效图像；不在此处加载文件。
      * @param box 目标逻辑矩形；不自动保持宽高比。
      * @note 遵守当前裁剪和绘制变换；图像应加载一次并跨帧复用。
+     * @note 采样按行/列增量推进，不做逐像素逆变换；目标像素与源像素 1:1
+     *       整数对齐时（图片已按目标尺寸预缩放）双线性权重退化为 (1,0,0,0)，
+     *       跳过滤波直接拷贝，结果与双线性一致。
      */
     void draw_image(const Image& image, const Rect& box);
     // 画文本；Style 支持字号、字重、斜体、对齐、折行与行距。
@@ -8074,66 +8077,105 @@ void Ui::draw_image(const Image& image, const Rect& box) {
         int(std::max(0.f, std::min(float(cv.w), std::ceil(bounds.right())))));
     const int y1 = std::min(cv.clipped ? cv.clip_y1 : cv.h,
         int(std::max(0.f, std::min(float(cv.h), std::ceil(bounds.bottom())))));
-    // ---- 局部补丁（聚影）：轴对齐贴图的快速路径 ----
-    // 原实现对每个目标像素都做一次逆矩阵变换 + 双线性 4 点采样，实测一张
-    // 179×269 逻辑（269×403 物理）的海报要 3.8ms，一屏 10 张 38ms，滚动直接
-    // 掉到 20fps。列表里的海报全是轴对齐、且解码阶段已按目标像素预缩放过，
-    // 这里退化成「定点步进 + 最近邻 + alpha 混合」，省掉逆矩阵和 3 次采样。
-    if (m.b == 0.0f && m.c == 0.0f && m.a > 0.0f && m.d > 0.0f) {
-        const double sc = double(impl->scale);
-        double fx = (double(x0) + .5) / sc - double(m.e) - double(box.x);
-        double fy = (double(y0) + .5) / sc - double(m.f) - double(box.y);
-        fx = fx / double(box.w) * double(image.width) - .5;
-        fy = fy / double(box.h) * double(image.height) - .5;
-        const double dfx = double(image.width) / (sc * double(box.w));
-        const double dfy = double(image.height) / (sc * double(box.h));
-        const int sw = image.width, sh = image.height;
-        const size_t stride = size_t(sw) * 4u;
-        for (int y = y0; y < y1; ++y) {
-            int sy = int(fy + .5);
-            fy += dfy;
-            if (sy < 0) sy = 0;
-            if (sy >= sh) sy = sh - 1;
-            const uint8_t* row = &image.pixels[size_t(sy) * stride];
-            double fxr = fx;
-            for (int x = x0; x < x1; ++x) {
-                int sx = int(fxr + .5);
-                fxr += dfx;
-                if (sx < 0) sx = 0;
-                if (sx >= sw) sx = sw - 1;
-                const uint8_t* p = row + size_t(sx) * 4u;
-                if (p[3] == 0) continue;
-                cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+    // 屏幕像素 → 图像坐标的映射是仿射的：逆变换提到循环外，用增量推进。
+    // 原实现每个像素都重算一遍逆矩阵、再做 3 次浮点除法（反预乘），
+    // 一屏 10 张 176×264 的图要 50 ms —— 图片滚动因此卡在 20 fps。
+    // 双线性语义、裁剪与 alpha 混合规则都保持不变：
+    //   · 四邻域都不透明时，权重和恒为 1，直接用加权和，不必再除以 alpha；
+    //   · 有半透明像素时退回原来的预乘累加 + 反预乘路径。
+    const float inv_det = 1.0f / det;
+    const float inv_scale = 1.0f / impl->scale;
+    const float lx_dx = m.d * inv_scale * inv_det;
+    const float lx_dy = -m.c * inv_scale * inv_det;
+    const float ly_dx = -m.b * inv_scale * inv_det;
+    const float ly_dy = m.a * inv_scale * inv_det;
+    const float u_scale = 1.0f / box.w;
+    const float v_scale = 1.0f / box.h;
+    const float w_img = float(image.width), h_img = float(image.height);
+    const size_t stride_px = size_t(image.width) * 4u;
+    const int last_x = image.width - 1, last_y = image.height - 1;
+
+    const float sx_px = (float(x0) + .5f) * inv_scale - m.e;
+    const float sy_px = (float(y0) + .5f) * inv_scale - m.f;
+    float lx_row = (m.d * sx_px - m.c * sy_px) * inv_det;
+    float ly_row = (m.a * sy_px - m.b * sx_px) * inv_det;
+
+    // 1:1 整数对齐时双线性权重恒为 (1,0,0,0)，采样结果等于直接拷贝：
+    // 这时跳过滤波，逐像素只做一次 alpha 混合。预缩放过的图片（图表、
+    // 头像、已经按 DPI 备好尺寸的缩略图）正好落在这一档。
+    {
+        const float fx_at = (lx_row - box.x) * u_scale * w_img - .5f;
+        const float fy_at = (ly_row - box.y) * v_scale * h_img - .5f;
+        const float step_x = lx_dx * u_scale * w_img;
+        const float step_y = ly_dy * v_scale * h_img;
+        if (std::fabs(step_x - 1.0f) < 1e-3f && std::fabs(step_y - 1.0f) < 1e-3f &&
+            std::fabs(fx_at - std::round(fx_at)) < 1e-2f &&
+            std::fabs(fy_at - std::round(fy_at)) < 1e-2f) {
+            const int sx_base = int(std::lround(fx_at)), sy_base = int(std::lround(fy_at));
+            for (int y = y0; y < y1; ++y) {
+                const int sy = sy_base + (y - y0);
+                if (sy < 0 || sy > last_y) continue;
+                const uint8_t* row = image.pixels.data() + size_t(sy) * stride_px;
+                for (int x = x0; x < x1; ++x) {
+                    const int sx = sx_base + (x - x0);
+                    if (sx < 0 || sx > last_x) continue;
+                    const uint8_t* p = row + size_t(sx) * 4u;
+                    if (p[3] == 0) continue;
+                    cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+                }
             }
+            return;
         }
-        return;
     }
 
-    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
-        const float px = (float(x) + .5f) / impl->scale - m.e;
-        const float py = (float(y) + .5f) / impl->scale - m.f;
-        const float lx = (m.d * px - m.c * py) / det;
-        const float ly = (m.a * py - m.b * px) / det;
-        const float u = (lx - box.x) / box.w, v = (ly - box.y) / box.h;
-        if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) continue;
-        const float fx = std::max(0.f, std::min(float(image.width - 1), u * image.width - .5f));
-        const float fy = std::max(0.f, std::min(float(image.height - 1), v * image.height - .5f));
-        const int sx = int(fx), sy = int(fy);
-        const int sx1 = std::min(sx + 1, image.width - 1), sy1 = std::min(sy + 1, image.height - 1);
-        const float dx = fx - sx, dy = fy - sy;
-        const float weights[] = {(1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy};
-        const size_t indices[] = {
-            (size_t(sy) * image.width + sx) * 4u, (size_t(sy) * image.width + sx1) * 4u,
-            (size_t(sy1) * image.width + sx) * 4u, (size_t(sy1) * image.width + sx1) * 4u};
-        float alpha = 0, red = 0, green = 0, blue = 0;
-        for (int i = 0; i < 4; ++i) {
-            const uint8_t* p = &image.pixels[indices[i]];
-            const float a = weights[i] * p[3];
-            alpha += a; red += a * p[0]; green += a * p[1]; blue += a * p[2];
+    for (int y = y0; y < y1; ++y) {
+        float lx = lx_row, ly = ly_row;
+        lx_row += lx_dy;
+        ly_row += ly_dy;
+        for (int x = x0; x < x1; ++x) {
+            const float u = (lx - box.x) * u_scale;
+            const float v = (ly - box.y) * v_scale;
+            lx += lx_dx;
+            ly += ly_dx;
+            if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) continue;
+
+            const float fx = std::max(0.f, std::min(w_img - 1.0f, u * w_img - .5f));
+            const float fy = std::max(0.f, std::min(h_img - 1.0f, v * h_img - .5f));
+            const int sx = int(fx), sy = int(fy);
+            const int sx1 = std::min(sx + 1, last_x), sy1 = std::min(sy + 1, last_y);
+            const float dx = fx - float(sx), dy = fy - float(sy);
+            const uint8_t* r0 = image.pixels.data() + size_t(sy) * stride_px;
+            const uint8_t* r1 = image.pixels.data() + size_t(sy1) * stride_px;
+            const uint8_t* p00 = r0 + size_t(sx) * 4u;
+            const uint8_t* p10 = r0 + size_t(sx1) * 4u;
+            const uint8_t* p01 = r1 + size_t(sx) * 4u;
+            const uint8_t* p11 = r1 + size_t(sx1) * 4u;
+
+            const float w00 = (1 - dx) * (1 - dy), w10 = dx * (1 - dy);
+            const float w01 = (1 - dx) * dy, w11 = dx * dy;
+
+            if (p00[3] == 255 && p10[3] == 255 && p01[3] == 255 && p11[3] == 255) {
+                cv.blend(x, y,
+                         Color(uint8_t(p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + .5f),
+                               uint8_t(p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + .5f),
+                               uint8_t(p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + .5f),
+                               255),
+                         1.f);
+                continue;
+            }
+
+            const float weights[4] = {w00, w10, w01, w11};
+            const uint8_t* taps[4] = {p00, p10, p01, p11};
+            float alpha = 0, red = 0, green = 0, blue = 0;
+            for (int i = 0; i < 4; ++i) {
+                const uint8_t* p = taps[i];
+                const float a = weights[i] * p[3];
+                alpha += a; red += a * p[0]; green += a * p[1]; blue += a * p[2];
+            }
+            if (alpha > 0) cv.blend(x, y, Color(uint8_t(red / alpha + .5f),
+                uint8_t(green / alpha + .5f), uint8_t(blue / alpha + .5f),
+                uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
         }
-        if (alpha > 0) cv.blend(x, y, Color(uint8_t(red / alpha + .5f),
-            uint8_t(green / alpha + .5f), uint8_t(blue / alpha + .5f),
-            uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
     }
 }
 
