@@ -1,0 +1,4 @@
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/build/CMakeFiles/juying.dir
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/build/CMakeFiles/jyprobe.dir
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/build/CMakeFiles/edit_cache.dir
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/build/CMakeFiles/rebuild_cache.dir

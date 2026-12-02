@@ -1,0 +1,14 @@
+{
+  "name": "聚影",
+  "application_id": "dev.juying.app",
+  "version_name": "0.1.0",
+  "version_code": 1,
+  "sources": [
+    "src/main.cpp",
+    "src/app.cpp",
+    "src/api.cpp",
+    "src/ui.cpp",
+    "src/net_android.cpp"
+  ],
+  "apk_name": "juying"
+}

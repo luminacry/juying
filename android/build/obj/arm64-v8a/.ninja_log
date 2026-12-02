@@ -1,0 +1,20 @@
+# ninja log v6
+363	1219	8179018100064489	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftsystem.c.o	7eaadb3eb3fbecb
+419	1242	8179018100644013	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftinit.c.o	aad94ebbc616337
+484	1247	8179018101313919	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftdebug.c.o	f554b65aefaabaef
+618	1252	8179018102646111	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftmm.c.o	9742aa730a5534d9
+554	1340	8179018102001630	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftbitmap.c.o	c1cfe4e61df049c5
+1137	1797	8179018107823891	CMakeFiles/main.dir/_deps/freetype-src/src/psnames/psnames.c.o	c186a7eb9a4af2ef
+1052	1905	8179018107006884	CMakeFiles/main.dir/_deps/freetype-src/src/smooth/smooth.c.o	c0ddeb9b06be8567
+978	2638	8179018106243092	CMakeFiles/main.dir/_deps/freetype-src/src/pshinter/pshinter.c.o	4a480880b7cb8c04
+838	2951	8179018104840815	CMakeFiles/main.dir/_deps/freetype-src/src/cff/cff.c.o	8a66e2bf69d25bec
+299	3875	8179018099423229	CMakeFiles/main.dir/_deps/freetype-src/src/base/ftbase.c.o	94671e0302a58697
+242	4287	8179018098847392	CMakeFiles/main.dir/C_/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/src/net_android.cpp.o	b4c455ff9100a318
+689	4793	8179018103361785	CMakeFiles/main.dir/_deps/freetype-src/src/sfnt/sfnt.c.o	af3e2abad0bd5fdf
+902	5244	8179018105455993	CMakeFiles/main.dir/_deps/freetype-src/src/psaux/psaux.c.o	829b894167570940
+763	5636	8179018104071615	CMakeFiles/main.dir/_deps/freetype-src/src/truetype/truetype.c.o	8284609895aa98cb
+130	6974	8179018097736316	CMakeFiles/main.dir/C_/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/src/api.cpp.o	eaba97dadff1c484
+187	7146	8179018098309053	CMakeFiles/main.dir/C_/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/src/ui.cpp.o	1cfa21ea32308067
+80	11422	8179018097234245	CMakeFiles/main.dir/C_/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/src/app.cpp.o	680c67b47b0ded0d
+24	23386	8179018096671939	CMakeFiles/main.dir/C_/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/src/main.cpp.o	9cdb3d5e0e8623ab
+23387	23824	8179018330302715	libmain.so	ee30a1360aa2eb98

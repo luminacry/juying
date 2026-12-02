@@ -1,0 +1,14 @@
+# Target labels
+ freetype-populate
+# Source files and their labels
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/CMakeFiles/freetype-populate
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/CMakeFiles/freetype-populate.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/CMakeFiles/freetype-populate-complete.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-build.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-configure.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-download.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-install.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-mkdir.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-patch.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-test.rule
+C:/Users/admin/WorkBuddy/2026-12-02-15-04-15/juying/android/build/obj/arm64-v8a/_deps/freetype-subbuild/freetype-populate-prefix/src/freetype-populate-stamp/freetype-populate-update.rule
