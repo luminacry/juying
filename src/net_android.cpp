@@ -162,26 +162,64 @@ bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int,
     return !out.empty();
 }
 
-int probe_url(const std::string& url, int) {
+int probe_url(const std::string& url, int, const std::string& referer) {
     JniScope jni;
     if (!jni.ok()) return 0;
     jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
     if (!cls) return 0;
-    jmethodID mid = jni.env->GetStaticMethodID(cls, "probe", "(Ljava/lang/String;)I");
-    if (!mid) {
+    // 优先两参版（带 Referer）；老 APK 里没有就退回一参版
+    jmethodID mid = jni.env->GetStaticMethodID(cls, "probe", "(Ljava/lang/String;Ljava/lang/String;)I");
+    jstring jurl = nullptr;
+    jstring jref = nullptr;
+    jint r = 0;
+    if (mid) {
+        jurl = jni.env->NewStringUTF(url.c_str());
+        jref = jni.env->NewStringUTF(referer.c_str());
+        r = jni.env->CallStaticIntMethod(cls, mid, jurl, jref);
+        if (jref) jni.env->DeleteLocalRef(jref);
+        if (jurl) jni.env->DeleteLocalRef(jurl);
+    } else {
         jni.env->ExceptionClear();
-        jni.env->DeleteLocalRef(cls);
-        return 0;
+        mid = jni.env->GetStaticMethodID(cls, "probe", "(Ljava/lang/String;)I");
+        if (!mid) {
+            jni.env->ExceptionClear();
+            jni.env->DeleteLocalRef(cls);
+            return 0;
+        }
+        jurl = jni.env->NewStringUTF(url.c_str());
+        r = jni.env->CallStaticIntMethod(cls, mid, jurl);
+        if (jurl) jni.env->DeleteLocalRef(jurl);
     }
-    jstring jurl = jni.env->NewStringUTF(url.c_str());
-    const jint r = jni.env->CallStaticIntMethod(cls, mid, jurl);
-    if (jurl) jni.env->DeleteLocalRef(jurl);
     jni.env->DeleteLocalRef(cls);
     if (jni.env->ExceptionCheck()) {
         jni.env->ExceptionClear();
         return 0;
     }
     return int(r);
+}
+
+bool url_reachable(const std::string& url, int, const std::string& referer) {
+    JniScope jni;
+    if (!jni.ok()) return false;
+    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
+    if (!cls) return false;
+    jmethodID mid = jni.env->GetStaticMethodID(cls, "reachable", "(Ljava/lang/String;Ljava/lang/String;)Z");
+    if (!mid) {
+        jni.env->ExceptionClear();
+        jni.env->DeleteLocalRef(cls);
+        return false;
+    }
+    jstring ja = jni.env->NewStringUTF(url.c_str());
+    jstring jb = jni.env->NewStringUTF(referer.c_str());
+    const jboolean ok = jni.env->CallStaticBooleanMethod(cls, mid, ja, jb);
+    if (ja) jni.env->DeleteLocalRef(ja);
+    if (jb) jni.env->DeleteLocalRef(jb);
+    jni.env->DeleteLocalRef(cls);
+    if (jni.env->ExceptionCheck()) {
+        jni.env->ExceptionClear();
+        return false;
+    }
+    return ok == JNI_TRUE;
 }
 
 bool decode_image(const std::vector<uint8_t>& bytes, int max_width, RawImage& out) {

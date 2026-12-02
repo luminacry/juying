@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -344,6 +345,8 @@ void App::boot() {
                     src.name = s.s("name");
                     src.api = s.s("api");
                     src.enabled = s.i("enabled", 1) != 0;
+                    src.play_ok = s.i("play_ok", 0);
+                    src.play_fail = s.i("play_fail", 0);
                     if (!src.key.empty() && !src.api.empty()) sources.push_back(std::move(src));
                 }
             }
@@ -358,6 +361,10 @@ void App::boot() {
             sources.push_back(std::move(s));
         }
     }
+    // 清单里混着成人站：源名命中就直接丢掉，别让首页一进来就是这些
+    sources.erase(std::remove_if(sources.begin(), sources.end(),
+                                 [](const Source& s) { return is_adult_text(s.name); }),
+                  sources.end());
     if (source_idx < 0 || source_idx >= int(sources.size())) source_idx = 0;
     // 主清单缺失就补默认，再把内置备用逐条补上（按 URL 去重）
     if (feeds.empty()) {
@@ -439,7 +446,8 @@ void App::save_config() {
         const Source& s = sources[i];
         if (i) text += ",";
         text += "{\"key\":\"" + jesc(s.key) + "\",\"name\":\"" + jesc(s.name) + "\",\"api\":\"" + jesc(s.api) +
-                "\",\"enabled\":" + (s.enabled ? "1" : "0") + "}";
+                "\",\"enabled\":" + (s.enabled ? "1" : "0") + ",\"play_ok\":" + std::to_string(s.play_ok) +
+                ",\"play_fail\":" + std::to_string(s.play_fail) + "}";
     }
     text += "]}";
     write_file(path("config.json"), text);
@@ -491,6 +499,10 @@ void App::back() {
 
 Source* App::current_source() {
     if (sources.empty()) return nullptr;
+    // 清单里混着成人站：源名命中就直接丢掉，别让首页一进来就是这些
+    sources.erase(std::remove_if(sources.begin(), sources.end(),
+                                 [](const Source& s) { return is_adult_text(s.name); }),
+                  sources.end());
     if (source_idx < 0 || source_idx >= int(sources.size())) source_idx = 0;
     return &sources[source_idx];
 }
@@ -560,6 +572,8 @@ void App::load_home(bool reset) {
             if (!p.ok) {
                 status = used_name + " · " + (p.err.empty() ? "无返回" : p.err);
                 if (reset) items.clear();
+                next_more_at = g_clock.load() + 4.0f;   // 自动翻页失败：停 4 秒再试
+                wake();                                  // 提前返回也必须唤醒，否则加载态停在屏幕上
                 return;
             }
             if (reset) items.clear();
@@ -583,10 +597,18 @@ void App::load_home(bool reset) {
                 }
                 items.swap(uniq);
             }
+            // 有些站不认 pg 参数，翻到第 2 页还是那 20 条：直接当成到底，
+            // 否则滚到底会无限重复拉同一页
+            if (!reset && items.size() == before) {
+                list_pages = pg;
+                status = used_name + " · 已经到底了";
+                wake();
+                return;
+            }
             list_page = pg;
             list_pages = p.pages > 0 ? p.pages : 1;
-            status = used_name + " · " + std::to_string(items.size()) + " 条已载入 · 共 " +
-                     std::to_string(p.total) + " 条 / " + std::to_string(list_pages) + " 页";
+            next_more_at = 0.0f;
+            status = used_name + " · " + std::to_string(items.size()) + " 部";
         }
         wake();
     }).detach();
@@ -772,6 +794,17 @@ struct Cand {
     std::string url;
 };
 
+// 解析成功的结果：交给播放器的直链，以及它属于哪个源、哪条线路、哪一集
+struct PlayResult {
+    bool ok = false;
+    std::string url;
+    std::string referer;
+    std::string route;
+    std::string ep;
+    std::string src_key;
+    std::string src_name;
+};
+
 // m3u8 优先：采集站常把「解析页」放在第一条线路，直接丢给播放器就是黑屏。
 int cand_rank(const Cand& c) {
     int s = 0;
@@ -784,210 +817,288 @@ int cand_rank(const Cand& c) {
     return s;
 }
 
-std::string lower_copy(std::string s) {
-    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
 }  // namespace
 
-// 播放：解析线路 → 探活 → 交给播放器；全线不通就自动换源。
-// 现实里「点了播放没反应」有三种原因，这里逐层兜住：
-//   1) 给的是播放页而不是 m3u8  → resolve_stream 把 m3u8 抠出来
-//   2) 这条线路的 CDN 已经 404/403 → 继续试本片其它线路
-//   3) 整个源都失效 → 拿片名去别的源找同一条，用它的线路播
+// 从一份详情里挑出「同一集」在各条线路上的地址，按可播概率排序。
+std::vector<Cand> build_cands(const Vod& v, int route_hint, int ep_hint, const std::string& want_ep) {
+    std::vector<Cand> out;
+    if (v.routes.empty()) return out;
+    if (route_hint < 0 || route_hint >= int(v.routes.size())) route_hint = 0;
+    if (ep_hint < 0) ep_hint = 0;
+
+    std::string want = want_ep;
+    if (want.empty()) {
+        const Route& rr = v.routes[size_t(route_hint)];
+        if (!rr.eps.empty()) {
+            int j = ep_hint < int(rr.eps.size()) ? ep_hint : int(rr.eps.size()) - 1;
+            want = rr.eps[size_t(j)].name;
+        }
+    }
+
+    for (int k = 0; k < int(v.routes.size()); ++k) {
+        const int i = (route_hint + k) % int(v.routes.size());
+        const Route& rr = v.routes[size_t(i)];
+        int idx = -1;
+        for (int j = 0; j < int(rr.eps.size()); ++j) {
+            if (!want.empty() && rr.eps[size_t(j)].name == want) {
+                idx = j;
+                break;
+            }
+        }
+        // 集数名对不上（"第01集" vs "第1集"）时退回同序号
+        if (idx < 0 && ep_hint < int(rr.eps.size())) idx = ep_hint;
+        if (idx < 0) continue;
+        out.push_back(Cand{rr.name, rr.eps[size_t(idx)].name, rr.eps[size_t(idx)].url});
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const Cand& a, const Cand& b) { return cand_rank(a) > cand_rank(b); });
+    return out;
+}
+
 void App::play(int route, int ep) {
     jlog("[play] route=%d ep=%d", route, ep);
+
     std::vector<Cand> cands;
-    std::string name, src, id, pic, player, want_ep, year;
+    std::vector<Source> alts;
+    Source home;
+    std::string name, src, id, pic, player, year, want_ep;
+    bool cached_hit = false;
+    CachedPlay cached;
     {
         std::lock_guard<std::recursive_mutex> lk(mu);
-        if (cur.routes.empty()) {
-            toast_now("这一条还没有剧集信息，等详情加载完再点");
+        if (cur.id.empty()) return;
+        if (play_busy) {
+            toast_now("上一条还在解析，稍等一下");
             wake();
             return;
         }
+        play_busy = true;
         if (route < 0 || route >= int(cur.routes.size())) route = 0;
-        const Route& chosen = cur.routes[size_t(route)];
-        if (ep < 0 || ep >= int(chosen.eps.size())) return;
-        const std::string want = chosen.eps[size_t(ep)].name;
-        want_ep = want;
-        year = cur.year;
+        if (!cur.routes.empty()) {
+            const Route& rr = cur.routes[size_t(route)];
+            if (ep >= 0 && ep < int(rr.eps.size())) want_ep = rr.eps[size_t(ep)].name;
+        }
+        cands = build_cands(cur, route, ep, want_ep);
         name = cur.name;
         src = cur.src;
         id = cur.id;
         pic = cur.pic;
+        year = cur.year;
         player = player_path;
-
-        for (int k = 0; k < int(cur.routes.size()); ++k) {
-            const int i = (route + k) % int(cur.routes.size());
-            const Route& rr = cur.routes[size_t(i)];
-            int idx = -1;
-            for (int j = 0; j < int(rr.eps.size()); ++j) {
-                if (rr.eps[j].name == want) {
-                    idx = j;
-                    break;
-                }
-            }
-            if (idx < 0 && ep < int(rr.eps.size())) idx = ep;
-            if (idx < 0) continue;
-            cands.push_back(Cand{rr.name, rr.eps[size_t(idx)].name, rr.eps[size_t(idx)].url});
-        }
-        if (cands.empty()) {
-            // 线路里没同名集数：退回各线路的第一集，总比什么都不做强
-            for (const Route& rr : cur.routes) {
-                if (!rr.eps.empty()) cands.push_back(Cand{rr.name, rr.eps[0].name, rr.eps[0].url});
-            }
-        }
-        std::stable_sort(cands.begin(), cands.end(),
-                         [](const Cand& a, const Cand& b) { return cand_rank(a) > cand_rank(b); });
         cur_route = route;
-        status = "正在解析播放线路…";
-        jlog("[play] name=%s cands=%zu", name.c_str(), cands.size());
+        for (const auto& s : sources) {
+            if (s.key == src) { home = s; break; }
+        }
+        // 换源名单：能用的源排前面，最多 6 个。全瘫的时候多试几个，
+        // 以前只试 3 个，热门片子经常正好都不在。
+        for (int pass = 0; pass < 2 && alts.size() < 6; ++pass) {
+            for (const auto& s : sources) {
+                if (!s.enabled || s.key == src) continue;
+                if (pass == 0 && !s.alive) continue;
+                bool dup = false;
+                for (const auto& a : alts) if (a.key == s.key) dup = true;
+                if (dup) continue;
+                alts.push_back(s);
+                if (alts.size() >= 6) break;
+            }
+        }
+        const std::string ck = src + "|" + id + "|" + want_ep;
+        const auto it = play_cache.find(ck);
+        if (it != play_cache.end() &&
+            static_cast<long long>(std::time(nullptr)) - it->second.ts < 1800) {
+            cached = it->second;
+            cached_hit = true;
+        }
+        play_note = cached_hit ? "正在打开播放器…" : "正在解析播放线路…";
+        status = play_note;
+        jlog("[play] name=%s cands=%zu alts=%zu cache=%d", name.c_str(), cands.size(), alts.size(),
+             cached_hit ? 1 : 0);
     }
     wake();
 
-    std::thread([this, cands, name, src, id, pic, player, want_ep, year] {
-        const int total = int(cands.size());
-        Stream best;
-        Cand picked;
-        int tried = 0;
-        for (const Cand& c : cands) {
-            ++tried;
+    std::thread([this, cands, alts, home, name, src, id, pic, player, want_ep, year, ep,
+                 cached_hit, cached] {
+        std::mutex m;
+        std::condition_variable cv;
+        PlayResult hit;
+        bool done = false;
+        if (cached_hit) {
+            hit.ok = true;
+            hit.url = cached.url;
+            hit.referer = cached.referer;
+            hit.route = cached.route;
+            hit.ep = cached.ep;
+            hit.src_key = src;
+            hit.src_name = home.name;
+            done = true;
+        }
+        std::atomic<int> running{0};
+
+        // 谁先解析出来谁赢：失败一条不再傻等，直接换下一条
+        auto finish = [&](const PlayResult& r) {
+            std::lock_guard<std::mutex> lk(m);
+            if (done) return;
+            hit = r;
+            done = true;
+            cv.notify_all();
+        };
+        auto resolved = [&](const Cand& c, const std::string& key, const std::string& sname) {
             {
-                std::lock_guard<std::recursive_mutex> lk(mu);
-                status = "正在解析线路 " + c.route + "（" + std::to_string(tried) + "/" +
-                         std::to_string(total) + "）…";
+                std::lock_guard<std::mutex> lk(m);
+                if (done) return;
             }
-            wake();
-            Stream s = resolve_stream(c.url, std::string(), 8000);
-            jlog("[play] try %s kind=%d -> %s", c.route.c_str(), s.kind, s.url.c_str());
-            if (s.ok()) {
-                best = s;
-                picked = c;
+            Stream st = resolve_stream(c.url, std::string(), 9000);
+            jlog("[play] try %s/%s kind=%d -> %s", sname.c_str(), c.route.c_str(), st.kind, st.url.c_str());
+            if (!st.ok()) return;
+            PlayResult r;
+            r.ok = true;
+            r.url = st.url;
+            r.referer = st.referer;
+            r.route = c.route;
+            r.ep = c.ep;
+            r.src_key = key;
+            r.src_name = sname;
+            finish(r);
+        };
+
+        std::vector<std::thread> pool;
+        // 1) 本条的线路（详情还没到就现补一次，别让用户"等详情加载完再点"）
+        pool.emplace_back([&] {
+            ++running;
+            std::vector<Cand> own = cands;
+            if (own.empty()) {
+                Vod full;
+                if (api_detail(home, id, full)) own = build_cands(full, 0, ep, want_ep);
+            }
+            for (size_t i = 0; i < own.size() && i < 6; ++i) {
+                {
+                    std::lock_guard<std::mutex> lk(m);
+                    if (done) break;
+                }
+                resolved(own[i], src, home.name);
+            }
+            if (--running == 0) cv.notify_all();
+        });
+        // 2) 其它源：先等 1.2 秒，本源能放就不打扰别人
+        for (size_t i = 0; i < alts.size(); ++i) {
+            const Source s = alts[i];
+            pool.emplace_back([&, s] {
+                ++running;
+                {
+                    std::unique_lock<std::mutex> lk(m);
+                    if (cv.wait_for(lk, std::chrono::milliseconds(1200), [&] { return done; })) {
+                        if (--running == 0) cv.notify_all();
+                        return;
+                    }
+                }
+                VodPage p = api_search(s, name, 1);
+                if (p.ok && !p.items.empty()) {
+                    const std::string key = name_key(name);
+                    const Vod* pick = nullptr;
+                    for (const Vod& v : p.items) {
+                        const std::string k = name_key(v.name);
+                        const bool same = (k == key) || (k.size() > key.size() && k.find(key) == 0);
+                        if (!same) continue;
+                        if (!pick) pick = &v;
+                        else if (!year.empty() && v.year == year) pick = &v;
+                    }
+                    if (pick) {
+                        Vod full;
+                        if (api_detail(s, pick->id, full)) {
+                            const std::vector<Cand> cs = build_cands(full, 0, ep, want_ep);
+                            for (size_t j = 0; j < cs.size() && j < 3; ++j) {
+                                {
+                                    std::lock_guard<std::mutex> lk(m);
+                                    if (done) break;
+                                }
+                                resolved(cs[j], s.key, s.name);
+                            }
+                        }
+                    }
+                }
+                if (--running == 0) cv.notify_all();
+            });
+        }
+
+        PlayResult r;
+        {
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait_for(lk, std::chrono::seconds(30), [&] { return done || running.load() == 0; });
+            r = hit;
+            // 让还在跑的线程尽快收手（它们的请求无法取消，但至少不再开新的）
+            done = true;
+            cv.notify_all();
+        }
+
+        if (!r.ok) {
+            for (auto& t : pool) t.join();
+            std::lock_guard<std::recursive_mutex> lk(mu);
+            play_busy = false;
+            play_note = "这个片暂时放不出来（线路已过期）";
+            status = play_note;
+
+            // 记账：连续放不出来、又从来没放成功过的源，判为「接口活着但片子全死」。
+            // 如果它正好是首页当前选中的源，直接换到下一个能用的 —— 否则用户
+            // 在这个源里点十部有八部黑屏，只会觉得"整个软件都坏了"。
+            int cur = -1;
+            bool broken = false;
+            for (int i = 0; i < int(sources.size()); ++i) {
+                if (sources[size_t(i)].key != home.key) continue;
+                ++sources[size_t(i)].play_fail;
+                broken = sources[size_t(i)].play_fail >= 3 && sources[size_t(i)].play_ok == 0;
+                cur = i;
                 break;
             }
-        }
-
-        std::string played_src = src;
-        std::string played_name;
-        if (!best.ok()) {
-            // ---- 换源：拿片名去其它源找同一条 ----
-            std::vector<Source> others;
-            {
-                std::lock_guard<std::recursive_mutex> lk(mu);
-                for (const auto& s : sources) {
-                    if (!s.enabled || s.key == src) continue;
-                    others.push_back(s);
-                    if (others.size() >= 3) break;
+            bool switched = false;
+            if (broken && cur >= 0 && cur == source_idx) {
+                for (int j = 0; j < int(sources.size()); ++j) {
+                    const Source& s2 = sources[size_t(j)];
+                    if (j == cur || !s2.enabled || !s2.alive) continue;
+                    source_idx = j;
+                    category = 0;
+                    switched = true;
+                    toast_now("这个源最近都放不出来，已换到「" + s2.name + "」");
+                    load_home(true);
+                    break;
                 }
             }
-            if (!others.empty()) {
-                {
-                    std::lock_guard<std::recursive_mutex> lk(mu);
-                    status = "本源的线路都失效了，正在换源…";
-                }
-                wake();
-
-                std::mutex out_mu;
-                bool done = false;
-                std::string out_url, out_ref, out_route, out_ep, out_src, out_src_name;
-                const std::string key = name_key(name);
-                std::vector<std::thread> workers;
-                for (size_t i = 0; i < others.size(); ++i) {
-                    const Source s = others[i];
-                    workers.emplace_back([&, s, i] {
-                        {
-                            std::lock_guard<std::recursive_mutex> lk(mu);
-                            if (done) return;
-                            status = "换源 " + std::to_string(i + 1) + "/" +
-                                     std::to_string(others.size()) + "：" + s.name + "…";
-                        }
-                        wake();
-                        VodPage p = api_search(s, name, 1);
-                        if (!p.ok || p.items.empty()) return;
-                        // 只认片名（去掉标点/空白后）完全一致的，避免串到同名续作
-                        const Vod* hit = nullptr;
-                        for (const Vod& v : p.items) {
-                            if (name_key(v.name) != key) continue;
-                            if (!hit) hit = &v;
-                            else if (!year.empty() && v.year == year) hit = &v;
-                        }
-                        if (!hit) return;
-                        const std::string vid = hit->id;
-                        Vod full;
-                        if (!api_detail(s, vid, full) || full.routes.empty()) return;
-                        std::vector<Cand> cs;
-                        for (const Route& r : full.routes) {
-                            if (r.eps.empty()) continue;
-                            // 同名集数优先，其次第一集
-                            int idx = 0;
-                            for (int j = 0; j < int(r.eps.size()); ++j) {
-                                if (!want_ep.empty() && r.eps[size_t(j)].name == want_ep) {
-                                    idx = j;
-                                    break;
-                                }
-                            }
-                            cs.push_back(Cand{r.name, r.eps[size_t(idx)].name, r.eps[size_t(idx)].url});
-                        }
-                        std::stable_sort(cs.begin(), cs.end(),
-                                         [](const Cand& a, const Cand& b) { return cand_rank(a) > cand_rank(b); });
-                        for (const Cand& c : cs) {
-                            {
-                                std::lock_guard<std::mutex> lk(out_mu);
-                                if (done) return;
-                            }
-                            Stream st = resolve_stream(c.url, std::string(), 8000);
-                            if (!st.ok()) continue;
-                            std::lock_guard<std::mutex> lk(out_mu);
-                            if (done) return;
-                            done = true;
-                            out_url = st.url;
-                            out_ref = st.referer;
-                            out_route = c.route;
-                            out_ep = c.ep;
-                            out_src = s.key;
-                            out_src_name = s.name;
-                            return;
-                        }
-                    });
-                }
-                for (auto& t : workers) t.join();
-
-                if (done) {
-                    best.url = out_url;
-                    best.referer = out_ref;
-                    best.kind = 1;
-                    picked.route = out_route;
-                    picked.ep = out_ep;
-                    played_src = out_src;
-                    played_name = out_src_name;
-                }
-            }
-        }
-
-        if (!best.ok()) {
-            std::lock_guard<std::recursive_mutex> lk(mu);
-            status = "这个源和其它源都放不出来（线路已过期）";
-            toast_now("线路全部失效：换个片名，或到设置里多启用几个源");
+            if (!switched) toast_now("线路全部失效：试试别的片，或到设置里多启用几个源");
+            save_config();
             wake();
             return;
         }
 
-        const std::string used = launch_player(best.url, player, best.referer);
-        jlog("[play] launch=$%s$ player=%s", used.c_str(), player.c_str());
+        // 先开播，再等剩下的线程收尾 —— 别让用户为别人的超时买单
+        const std::string used = launch_player(r.url, player, r.referer);
+        jlog("[play] launch=$%s$ player=%s url=%s", used.c_str(), player.c_str(), r.url.c_str());
         {
             std::lock_guard<std::recursive_mutex> lk(mu);
             for (int i = 0; i < int(cur.routes.size()); ++i)
-                if (cur.routes[size_t(i)].name == picked.route) cur_route = i;
+                if (cur.routes[size_t(i)].name == r.route) cur_route = i;
+
+            CachedPlay cp;
+            cp.url = r.url;
+            cp.referer = r.referer;
+            cp.route = r.route;
+            cp.ep = r.ep;
+            cp.ts = static_cast<long long>(std::time(nullptr));
+            play_cache[src + "|" + id + "|" + (want_ep.empty() ? r.ep : want_ep)] = cp;
+            if (play_cache.size() > 120) play_cache.clear();
+
+            for (auto& s : sources) {
+                if (s.key != r.src_key) continue;
+                ++s.play_ok;
+                break;
+            }
+
             Hist h;
             h.name = name;
-            h.src = played_src;
+            h.src = r.src_key;
             h.id = id;
             h.pic = pic;
-            h.route = picked.route;
-            h.ep = picked.ep;
-            h.url = best.url;
+            h.route = r.route;
+            h.ep = r.ep;
+            h.url = r.url;
             h.ts = static_cast<long long>(std::time(nullptr));
             hist.erase(std::remove_if(hist.begin(), hist.end(),
                                       [&](const Hist& x) { return x.name == h.name && x.src == h.src; }),
@@ -995,18 +1106,23 @@ void App::play(int route, int ep) {
             hist.insert(hist.begin(), h);
             if (hist.size() > 200) hist.resize(200);
             save_library();
+            save_config();
+
+            play_busy = false;
             if (used.empty()) {
-                if (set_clipboard(best.url)) toast_now("没找到本机播放器，链接已复制");
+                if (set_clipboard(r.url)) toast_now("没找到本机播放器，链接已复制");
                 else toast_now("没有可用的播放器（装 VLC / PotPlayer / mpv 任一即可）");
-                status = "播放地址：" + best.url;
+                play_note = "播放地址：" + r.url;
             } else {
-                const std::string who = played_name.empty() ? std::string() : ("（" + played_name + "源）");
-                toast_now("已用 " + used + " 播放" + who + " · " + picked.ep);
-                status = "正在用 " + used + " 播放 · " + picked.route + " · " + picked.ep +
-                         (played_name.empty() ? "" : (" · 换源到 " + played_name));
+                const std::string who =
+                    (r.src_key == src) ? std::string() : ("（换到" + r.src_name + "源）");
+                toast_now("已用 " + used + " 播放 · " + r.ep + who);
+                play_note = "正在用 " + used + " 播放 · " + r.route + " · " + r.ep + who;
             }
+            status = play_note;
         }
         wake();
+        for (auto& t : pool) t.join();
     }).detach();
 }
 
@@ -1015,27 +1131,37 @@ void App::play_url_direct(const std::string& url, const std::string& label) {
     const std::string player = player_path;
     {
         std::lock_guard<std::recursive_mutex> lk(mu);
-        status = "正在解析历史记录里的地址…";
+        if (play_busy) {
+            toast_now("上一条还在解析，稍等一下");
+            wake();
+            return;
+        }
+        play_busy = true;
+        play_note = "正在解析历史记录里的地址…";
+        status = play_note;
     }
     wake();
     std::thread([this, url, label, player] {
         const Stream s = resolve_stream(url, std::string(), 8000);
+        const std::string used = s.ok() ? launch_player(s.url, player, s.referer) : std::string();
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        play_busy = false;
         if (!s.ok()) {
-            std::lock_guard<std::recursive_mutex> lk(mu);
             toast_now("这条历史地址已经失效，回详情页重新点一集");
-            status = "链接失效：" + url;
+            play_note = "链接已失效";
+            status = play_note;
             wake();
             return;
         }
-        const std::string used = launch_player(s.url, player, s.referer);
-        std::lock_guard<std::recursive_mutex> lk(mu);
         if (used.empty()) {
             if (set_clipboard(s.url)) toast_now("没找到本机播放器，链接已复制");
             else toast_now("没有可用的播放器");
+            play_note = "播放地址：" + s.url;
         } else {
             toast_now("已交给 " + used + " 播放 · " + label);
-            status = "正在用 " + used + " 播放 · " + label;
+            play_note = "正在用 " + used + " 播放 · " + label;
         }
+        status = play_note;
         wake();
     }).detach();
 }
@@ -1053,6 +1179,24 @@ void App::toggle_fav(const Vod& v) {
         toast_now("已加入收藏");
     }
     save_library();
+    wake();
+}
+
+void App::remove_fav(int index) {
+    std::lock_guard<std::recursive_mutex> lk(mu);
+    if (index < 0 || index >= int(favs.size())) return;
+    favs.erase(favs.begin() + index);
+    save_library();
+    toast_now("已从收藏移除");
+    wake();
+}
+
+void App::remove_hist(int index) {
+    std::lock_guard<std::recursive_mutex> lk(mu);
+    if (index < 0 || index >= int(hist.size())) return;
+    hist.erase(hist.begin() + index);
+    save_library();
+    toast_now("已删除这条记录");
     wake();
 }
 
@@ -1099,6 +1243,8 @@ void App::load_chart(int tab, bool force) {
         chart_busy[tab] = false;
         if (items.empty()) {
             chart_note[tab] = "没取到榜单" + (err.empty() ? std::string() : "（" + err + "）");
+            // 失败也要记时间：否则图表页每帧都会重新发起请求（原来源一直拉不到就刷屏）
+            chart_time[tab] = static_cast<long long>(std::time(nullptr));
             wake();
             return;
         }
@@ -1266,6 +1412,7 @@ void App::refresh_sources_online(bool force) {
             Source s;
             s.key = "f:" + host_of(e.api);   // 按主机取 key：清单重排也不会丢收藏
             s.name = e.name.empty() ? host_of(e.api) : e.name;
+            if (is_adult_text(s.name)) continue;
             s.api = e.api;
             const auto it = enabled_by_key.find(s.key);
             s.enabled = (it == enabled_by_key.end()) ? true : it->second;
@@ -1302,6 +1449,7 @@ void App::check_sources(bool all) {
             todo.push_back(s);
         }
         probe_pending_ = int(todo.size());
+        if (!todo.empty() && all) status = "正在重新探测 " + std::to_string(todo.size()) + " 个源…";
     }
     // 按 key 回写而不是按下标：探测期间清单可能被刷新替换掉，下标会错位
     for (const Source& item : todo) {
@@ -1335,12 +1483,16 @@ void App::reorder_by_health() {
     std::string keep;
     if (source_idx >= 0 && source_idx < int(sources.size())) keep = sources[size_t(source_idx)].key;
 
-    std::stable_sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) {
+    // 「接口能通但片子全放不出来」的源沉到后面：采集站里这种站很多，
+    // 只按接口延迟排会把它们排到第一个，用户点十部有八部黑屏。
+    auto broken = [](const Source& s) { return s.play_fail >= 2 && s.play_ok == 0; };
+    std::stable_sort(sources.begin(), sources.end(), [&](const Source& a, const Source& b) {
         const bool ua = !a.key.empty() && a.key[0] == 'u';
         const bool ub = !b.key.empty() && b.key[0] == 'u';
         if (ua != ub) return ua;
         if (a.enabled != b.enabled) return a.enabled;
         if (a.alive != b.alive) return a.alive;
+        if (broken(a) != broken(b)) return !broken(a);
         if (a.alive && b.alive) return a.latency_ms < b.latency_ms;
         return false;
     });

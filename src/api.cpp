@@ -69,7 +69,8 @@ void parse_routes(const std::string& from, const std::string& url_field, Vod& v)
 bool is_adult(const std::string& text) {
     static const char* kWords[] = {"伦理", "福利", "写真", "里番", "成人", "情色", "自拍",
                                    "偷拍", "三级", "无码", "有码", "麻豆", "果冻传媒",
-                                   "主播", "私房", "色欲", "淫", "裸"};
+                                   "主播", "私房", "色欲", "淫", "裸", "黄色", "黄仓库",
+                                   "老色", "撸", "约啪", "探花"};
     std::string low = text;
     for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
     for (const char* w : kWords)
@@ -92,6 +93,8 @@ int classify(const std::string& name) {
 }
 
 }  // namespace
+
+bool is_adult_text(const std::string& text) { return is_adult(text); }
 
 int Vod::ep_count() const {
     int n = 0;

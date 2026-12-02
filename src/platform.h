@@ -34,7 +34,14 @@ bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeo
 
 // 播放前探活：0 = 不可用，1 = 可播放（m3u8 或视频流），2 = 返回的是网页（解析页，播放器放不了）
 // 注意：2 不代表没救 —— 用 resolve_stream() 可以把网页里的 m3u8 抠出来。
-int probe_url(const std::string& url, int timeout_ms = 9000);
+// referer 非空时会带上（不少 CDN 的防盗链只认播放页，不带就 403，看着像"线路全失效"）。
+int probe_url(const std::string& url, int timeout_ms = 9000,
+              const std::string& referer = std::string());
+
+// 只问「这个地址能不能取到字节」：2xx/3xx 且响应非空。
+// 用来验 HLS 分片 —— 加密分片是密文，不能按内容猜格式，只能看状态码。
+bool url_reachable(const std::string& url, int timeout_ms = 6000,
+                   const std::string& referer = std::string());
 
 // 解析结果：交给播放器时用的直链与它要求的 Referer。
 struct Stream {
@@ -47,6 +54,9 @@ struct Stream {
 // 把「采集站给的地址」变成「播放器真能打开的地址」：
 //   · .m3u8 / 视频文件 → 探活后原样返回
 //   · 网页（share/play 解析页）→ 抓页面，从中抠出 m3u8 再探活
+// 会顺手做两件以前没做的事：
+//   1) m3u8 若是 master playlist，挑最高码率的子播放列表；
+//   2) 取第一个分片验一次，分片 404/403 的线路直接判死（否则播放器一片黑）。
 Stream resolve_stream(const std::string& url, const std::string& referer = std::string(),
                       int timeout_ms = 9000);
 

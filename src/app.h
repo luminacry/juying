@@ -106,18 +106,31 @@ public:
     bool feed_busy = false;
     std::string feed_note;       // 上次更新的结果描述
     std::string player_path;
-    std::string status;
+    std::string status;     // 列表/源的状态（首页标题下面那行）
+    std::string play_note;  // 播放这条链路的状态（详情页操作行下面那行）
+    bool play_busy = false; // 正在解析上一条：别让连点开出一堆播放器
     std::string toast;
     float toast_until = 0.0f;
     float now = 0.0f;
 
     // ---- 进行中 ----
     bool list_loading = false;
+    float next_more_at = 0.0f;  // 翻页失败后的冷却：别在底部一帧一次地重试
     bool detail_loading = false;
     bool search_busy = false;
     int search_done = 0;
     int search_total = 0;
     std::string search_note;
+
+    // 解析过的直链缓存：同一集重复点不该再走一遍网络
+    struct CachedPlay {
+        std::string url;
+        std::string referer;
+        std::string route;
+        std::string ep;
+        long long ts = 0;
+    };
+    std::unordered_map<std::string, CachedPlay> play_cache;
 
     std::recursive_mutex mu;
     std::function<void()> waker;
@@ -137,6 +150,8 @@ public:
     void play(int route, int ep);
     void play_url_direct(const std::string& url, const std::string& label);
     void toggle_fav(const Vod& v);
+    void remove_fav(int index);
+    void remove_hist(int index);
     bool is_fav(const std::string& src, const std::string& id) const;
     void check_sources(bool all);
     void load_chart(int tab, bool force);

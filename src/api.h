@@ -53,6 +53,10 @@ struct Source {
     bool enabled = true;
     int latency_ms = -1;
     bool alive = false;
+    // 实测战绩：接口通不代表片子放得出来（采集站经常接口活着、CDN 全死）。
+    // 只统计「真的把播放器拉起来」的次数，用来把死源排到后面。
+    int play_ok = 0;
+    int play_fail = 0;
     // 每个站的分类名和数量都不一样，写死"电影/剧集/综艺/动漫"必然有一半点不动
     // （点了不支持的分类等于不带 t 参数，返回的还是全部）。所以按站点自报的来。
     std::vector<SourceCat> cats;
@@ -71,6 +75,10 @@ struct VodPage {
 
 std::string api_base(std::string api);
 std::string build_url(const std::string& api, const std::vector<std::pair<std::string, std::string>>& params);
+
+// 明显不该出现在聚合播放器里的内容（伦理/福利/写真一类）。
+// 片名、分类名、源站名都过一遍这个判定。
+bool is_adult_text(const std::string& text);
 
 VodPage api_list(const Source& s, int category, int page);
 VodPage api_search(const Source& s, const std::string& keyword, int page);

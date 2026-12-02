@@ -103,14 +103,20 @@ public final class AinoNet {
      * 播放前探活：0 不可用 / 1 可播放（m3u8 或视频流）/ 2 返回网页（解析页，播放器放不了）。
      */
     public static int probe(String url) {
+        return probe(url, null);
+    }
+
+    /** 带 Referer 的探活：不少 CDN 的防盗链只认播放页，不带就 403。 */
+    public static int probe(String url, String referer) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(9000);
-            conn.setReadTimeout(9000);
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) JuYing/0.1");
             conn.setRequestProperty("Range", "bytes=0-2047");
+            if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
             final int code = conn.getResponseCode();
             if (code < 200 || code >= 400) return 0;
             InputStream in = conn.getInputStream();
@@ -129,6 +135,30 @@ public final class AinoNet {
             return 2;
         } catch (Throwable t) {
             return 0;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 只问「这个地址能不能取到字节」：2xx/3xx 且响应非空；用来验 HLS 分片（加密分片是密文）。 */
+    public static boolean reachable(String url, String referer) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) JuYing/0.1");
+            conn.setRequestProperty("Range", "bytes=0-1023");
+            if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+            final int code = conn.getResponseCode();
+            if (code < 200 || code >= 400) return false;
+            InputStream in = conn.getInputStream();
+            final int n = in.read();
+            in.close();
+            return n >= 0;
+        } catch (Throwable t) {
+            return false;
         } finally {
             if (conn != null) conn.disconnect();
         }

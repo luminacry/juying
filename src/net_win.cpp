@@ -240,15 +240,27 @@ bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeo
     return status >= 200 && status < 300 && !out.empty();
 }
 
-int probe_url(const std::string& url, int timeout_ms) {
+int probe_url(const std::string& url, int timeout_ms, const std::string& referer) {
     std::vector<uint8_t> body;
     int status = 0;
     std::string err;
+    std::wstring extra = L"Range: bytes=0-2047\r\n";
+    if (!referer.empty()) extra += L"Referer: " + widen(referer) + L"\r\n";
     // 只要头 2KB：m3u8 的 #EXTM3U 和网页的 <head 都在开头。
     // 断流重试一次：代理抖动会让「其实能播」的线路被判死。
-    if (!http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096)) {
+    if (!http_fetch(url, body, timeout_ms, status, err, extra.c_str(), 4096)) {
         Sleep(120);
-        if (!http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096)) return 0;
+        if (!http_fetch(url, body, timeout_ms, status, err, extra.c_str(), 4096)) return 0;
+    }
+    // 带 Referer 被判 403 的，有时不带反而能过（也有反过来的）；补一次裸探。
+    if ((status == 403 || status == 401) && !referer.empty()) {
+        body.clear();
+        if (http_fetch(url, body, timeout_ms, status, err, L"Range: bytes=0-2047\r\n", 4096) &&
+            status >= 200 && status < 400 && !body.empty()) {
+            // 落到下面的分类逻辑
+        } else {
+            return 0;
+        }
     }
     if (status < 200 || status >= 400) return 0;
     if (body.empty()) return 0;
@@ -268,6 +280,16 @@ int probe_url(const std::string& url, int timeout_ms) {
     if (head.size() >= 3 && head.compare(0, 3, "FLV") == 0) return 1;
     if (static_cast<unsigned char>(head[0]) == 0x47) return 1;
     return 2;   // 其它一律当网页：宁可说"解析不了"也别给播放器塞 HTML
+}
+
+bool url_reachable(const std::string& url, int timeout_ms, const std::string& referer) {
+    std::vector<uint8_t> body;
+    int status = 0;
+    std::string err;
+    std::wstring extra = L"Range: bytes=0-1023\r\n";
+    if (!referer.empty()) extra += L"Referer: " + widen(referer) + L"\r\n";
+    if (!http_fetch(url, body, timeout_ms, status, err, extra.c_str(), 2048)) return false;
+    return status >= 200 && status < 400 && !body.empty();
 }
 
 bool decode_image(const std::vector<uint8_t>& bytes, int max_width, RawImage& out) {
