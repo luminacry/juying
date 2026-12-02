@@ -28,6 +28,12 @@ struct Seed {
 };
 // 顺序按 2026-12 实测的「直链可播率」排：前面几个是真的能放的，
 // 后面几个经常 404/403，留着是为了换源时多一条路。
+// 在线源清单：社区维护的每日可用性检测输出（JSON：{"updated":..,"apis":[{name,api}]}）
+constexpr const char* kDefaultFeed =
+    "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/libretv_apis.json";
+// 清单超过这个时间就自动刷一次（12 小时）
+constexpr long long kFeedStaleSec = 12 * 3600;
+
 const Seed kSeeds[] = {
     {"jy", "金鹰资源", "https://jyzyapi.com/api.php/provide/vod"},
     {"md", "魔都资源", "https://caiji.moduapi.cc/api.php/provide/vod"},
@@ -105,18 +111,20 @@ int year_num(const std::string& y) {
 
 // ---------------------------------------------------------------- PosterCache
 
-void PosterCache::request(const std::string& url) {
+void PosterCache::request(const std::string& url, int px_w) {
+    const std::string key = url + "#" + std::to_string(px_w);
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (map_.count(url) || pending_.count(url)) return;
-        pending_[url] = true;
+        if (map_.count(key) || pending_.count(key)) return;
+        pending_[key] = true;
         ++inflight_;
     }
-    std::thread([this, url] {
+    std::thread([this, url, px_w, key] {
         std::vector<uint8_t> bytes;
         RawImage raw;
         std::shared_ptr<aino::Image> img;
-        if (http_get_bytes(url, bytes, 20000) && decode_image(bytes, 340, raw) && raw.ok()) {
+        // 直接解码到目标像素宽：后面绘制就是 1:1，不用再缩放
+        if (http_get_bytes(url, bytes, 20000) && decode_image(bytes, px_w, raw) && raw.ok()) {
             // 裁成 2:3，避免 draw_image 拉伸变形
             const double want = 2.0 / 3.0;
             int cw = raw.w, ch = raw.h;
@@ -157,11 +165,11 @@ void PosterCache::request(const std::string& url) {
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
-            pending_.erase(url);
+            pending_.erase(key);
             --inflight_;
             if (img) {
-                map_[url] = img;
-                used_[url] = ++tick_;
+                map_[key] = img;
+                used_[key] = ++tick_;
                 // 粗略 LRU：超上限就把最久没用的一半清掉
                 if (int(map_.size()) > limit_) {
                     std::vector<std::pair<unsigned long long, std::string>> order;
@@ -176,25 +184,26 @@ void PosterCache::request(const std::string& url) {
                 }
             } else {
                 // 失败也占位，避免反复重试（下次进程重启再说）
-                map_[url] = nullptr;
-                used_[url] = ++tick_;
+                map_[key] = nullptr;
+                used_[key] = ++tick_;
             }
         }
         if (waker_) waker_();
     }).detach();
 }
 
-std::shared_ptr<aino::Image> PosterCache::get(const std::string& url) {
-    if (url.empty()) return nullptr;
+std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int px_w) {
+    if (url.empty() || px_w <= 0) return nullptr;
+    const std::string key = url + "#" + std::to_string(px_w);
     {
         std::lock_guard<std::mutex> lk(mu_);
-        const auto it = map_.find(url);
+        const auto it = map_.find(key);
         if (it != map_.end()) {
-            used_[url] = ++tick_;
+            used_[key] = ++tick_;
             return it->second;
         }
     }
-    request(url);
+    request(url, px_w);
     return nullptr;
 }
 
@@ -220,6 +229,9 @@ void App::boot() {
             theme_mode = root.i("theme", 0);
             player_path = root.s("player");
             source_idx = root.i("source_idx", 0);
+            feed_url = root.s("feed");
+            feed_time = static_cast<long long>(root.n("feed_time"));
+            feed_count = root.i("feed_count", 0);
             if (const JVal* list = root.find("sources")) {
                 for (const JVal& s : list->list()) {
                     Source src;
@@ -242,6 +254,7 @@ void App::boot() {
         }
     }
     if (source_idx < 0 || source_idx >= int(sources.size())) source_idx = 0;
+    if (feed_url.empty()) feed_url = kDefaultFeed;
 
     // 收藏 / 记录
     favs.clear();
@@ -276,9 +289,13 @@ void App::boot() {
     }
 
     posters.set_waker(waker);
-    posters.set_limit(36);
+    posters.set_limit(80);
     check_sources(false);
     load_home(true);
+    // 清单过期（或首次运行）就去拉一次；失败不影响内置源可用
+    if (feed_time == 0 || static_cast<long long>(std::time(nullptr)) - feed_time > kFeedStaleSec) {
+        refresh_sources_online(true);
+    }
 }
 
 std::string App::path(const char* name) const {
@@ -287,7 +304,9 @@ std::string App::path(const char* name) const {
 
 void App::save_config() {
     std::string text = "{\"theme\":" + std::to_string(theme_mode) + ",\"player\":\"" + jesc(player_path) +
-                       "\",\"source_idx\":" + std::to_string(source_idx) + ",\"sources\":[";
+                       "\",\"source_idx\":" + std::to_string(source_idx) + ",\"feed\":\"" + jesc(feed_url) +
+                       "\",\"feed_time\":" + std::to_string(feed_time) + ",\"feed_count\":" +
+                       std::to_string(feed_count) + ",\"sources\":[";
     for (size_t i = 0; i < sources.size(); ++i) {
         const Source& s = sources[i];
         if (i) text += ",";
@@ -884,6 +903,90 @@ bool App::is_fav(const std::string& src, const std::string& id) const {
     for (const auto& f : favs)
         if (f.src == src && f.id == id) return true;
     return false;
+}
+
+void App::refresh_sources_online(bool force) {
+    std::string url;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (feed_busy) return;
+        url = feed_url.empty() ? kDefaultFeed : feed_url;
+        if (!force && feed_time > 0 &&
+            static_cast<long long>(std::time(nullptr)) - feed_time <= kFeedStaleSec)
+            return;
+        feed_busy = true;
+        feed_note = "正在拉取在线源清单…";
+    }
+    wake();
+
+    std::thread([this, url] {
+        const Resp r = http_get_text(url, 12000);
+
+        // 只认 {"apis":[{"name","api"}]}；也兼容裸数组 [{"name","api"}]
+        std::vector<std::pair<std::string, std::string>> list;
+        std::string err;
+        JVal root;
+        if (!r.ok()) {
+            err = "拉取失败（" + (r.err.empty() ? "HTTP " + std::to_string(r.status) : r.err) + "）";
+        } else if (!json_parse(r.body, root)) {
+            err = "清单格式无法解析";
+        } else {
+            const JVal* arr = nullptr;
+            if (root.is_arr()) arr = &root;
+            else if (const JVal* a = root.find("apis")) arr = a;
+            if (!arr || !arr->is_arr()) {
+                err = "清单里没有 apis 数组";
+            } else {
+                for (const JVal& it : arr->arr) {
+                    const std::string name = trim(it.s("name"));
+                    std::string api = trim(it.s("api"));
+                    if (name.empty() || api.empty()) continue;
+                    if (api.find("http") != 0) continue;
+                    list.emplace_back(name, api);
+                    if (list.size() >= 24) break;
+                }
+                if (list.empty()) err = "清单里没有可用条目";
+            }
+        }
+
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        feed_busy = false;
+        if (!err.empty()) {
+            feed_note = err + "，继续用本地列表";
+            wake();
+            return;
+        }
+
+        // 合并：用户手动加的源放最前并保留；在线条目按 api 去重，
+        // 用户之前关掉的源保持关闭（否则一刷新就把设置改回去了）。
+        std::vector<Source> next;
+        std::unordered_map<std::string, bool> enabled_by_api;
+        for (const auto& s : sources) enabled_by_api[s.api] = s.enabled;
+        for (const auto& s : sources)
+            if (!s.key.empty() && s.key[0] == 'u') next.push_back(s);
+        int idx = 0;
+        for (const auto& e : list) {
+            Source s;
+            s.key = "f" + std::to_string(++idx);
+            s.name = e.first;
+            s.api = e.second;
+            const auto it = enabled_by_api.find(s.api);
+            s.enabled = (it == enabled_by_api.end()) ? true : it->second;
+            next.push_back(std::move(s));
+        }
+        sources.swap(next);
+        source_idx = 0;
+        feed_count = int(list.size());
+        feed_time = static_cast<long long>(std::time(nullptr));
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "已更新 %d 个源", feed_count);
+        feed_note = buf;
+        status = "在线清单已更新：" + std::to_string(feed_count) + " 个源";
+        save_config();
+        wake();
+        check_sources(false);
+        load_home(true);
+    }).detach();
 }
 
 void App::check_sources(bool all) {

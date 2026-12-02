@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file aino.hpp
  * @brief 单头文件 C++17 桌面 UI：逻辑坐标、UTF-8 文本、CPU 光栅化与事件驱动窗口。
  * @note 恰好一个编译单元在包含前定义 AINO_IMPLEMENTATION，其余编译单元直接包含。
@@ -8074,6 +8074,41 @@ void Ui::draw_image(const Image& image, const Rect& box) {
         int(std::max(0.f, std::min(float(cv.w), std::ceil(bounds.right())))));
     const int y1 = std::min(cv.clipped ? cv.clip_y1 : cv.h,
         int(std::max(0.f, std::min(float(cv.h), std::ceil(bounds.bottom())))));
+    // ---- 局部补丁（聚影）：轴对齐贴图的快速路径 ----
+    // 原实现对每个目标像素都做一次逆矩阵变换 + 双线性 4 点采样，实测一张
+    // 179×269 逻辑（269×403 物理）的海报要 3.8ms，一屏 10 张 38ms，滚动直接
+    // 掉到 20fps。列表里的海报全是轴对齐、且解码阶段已按目标像素预缩放过，
+    // 这里退化成「定点步进 + 最近邻 + alpha 混合」，省掉逆矩阵和 3 次采样。
+    if (m.b == 0.0f && m.c == 0.0f && m.a > 0.0f && m.d > 0.0f) {
+        const double sc = double(impl->scale);
+        double fx = (double(x0) + .5) / sc - double(m.e) - double(box.x);
+        double fy = (double(y0) + .5) / sc - double(m.f) - double(box.y);
+        fx = fx / double(box.w) * double(image.width) - .5;
+        fy = fy / double(box.h) * double(image.height) - .5;
+        const double dfx = double(image.width) / (sc * double(box.w));
+        const double dfy = double(image.height) / (sc * double(box.h));
+        const int sw = image.width, sh = image.height;
+        const size_t stride = size_t(sw) * 4u;
+        for (int y = y0; y < y1; ++y) {
+            int sy = int(fy + .5);
+            fy += dfy;
+            if (sy < 0) sy = 0;
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t* row = &image.pixels[size_t(sy) * stride];
+            double fxr = fx;
+            for (int x = x0; x < x1; ++x) {
+                int sx = int(fxr + .5);
+                fxr += dfx;
+                if (sx < 0) sx = 0;
+                if (sx >= sw) sx = sw - 1;
+                const uint8_t* p = row + size_t(sx) * 4u;
+                if (p[3] == 0) continue;
+                cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+            }
+        }
+        return;
+    }
+
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
         const float px = (float(x) + .5f) / impl->scale - m.e;
         const float py = (float(y) + .5f) / impl->scale - m.f;

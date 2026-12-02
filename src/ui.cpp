@@ -1,10 +1,13 @@
 ﻿#include "ui.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "platform.h"
@@ -34,29 +37,44 @@ uint32_t fnv(const std::string& s) {
     return h;
 }
 
-// 按像素宽度截断并补省略号
+// 按像素宽度截断并补省略号。
+// 每次 text_width 都是一次字形布局，所以这里（a）不做逐字测量，改成对
+// 「前缀长度」二分（≈4 次布局），（b）结果按 (文本, 宽度, 字号, 字重) 缓存。
+// 列表滚动时这一项从每帧几百次布局降到接近零。
 std::string elide(aino::Ui& ui, const std::string& s, float width, float font, int weight = -1) {
+    static std::unordered_map<std::string, std::string> cache;
     if (s.empty() || width <= 0.0f) return std::string();
-    if (ui.text_width(s, font, weight) <= width) return s;
+
+    char keybuf[48];
+    std::snprintf(keybuf, sizeof keybuf, "|%.1f|%.1f|%d", width, font, weight);
+    std::string key = s;
+    key += keybuf;
+    const auto hit = cache.find(key);
+    if (hit != cache.end()) return hit->second;  // 存进 cache 再拷贝，调用方拿到的是独立副本
+
     std::string out;
-    float acc = 0.0f;
-    const float budget = width - ui.text_width("…", font, weight);
-    size_t i = 0;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        size_t n = 1;
-        if ((c & 0xE0) == 0xC0) n = 2;
-        else if ((c & 0xF0) == 0xE0) n = 3;
-        else if ((c & 0xF8) == 0xF0) n = 4;
-        if (i + n > s.size()) break;
-        const std::string piece = s.substr(i, n);
-        const float w = ui.text_width(piece, font, weight);
-        if (acc + w > budget) break;
-        out += piece;
-        acc += w;
-        i += n;
+    if (ui.text_width(s, font, weight) <= width) {
+        out = s;
+    } else {
+        // 码点边界表
+        std::vector<size_t> off;
+        off.push_back(0);
+        for (size_t i = 0; i < s.size();) {
+            ++i;
+            while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
+            off.push_back(i);
+        }
+        const float budget = width - ui.text_width("…", font, weight);
+        size_t lo = 0, hi = off.size() - 1;
+        while (lo < hi) {
+            const size_t mid = (lo + hi + 1) / 2;
+            if (ui.text_width(s.substr(0, off[mid]), font, weight) <= budget) lo = mid;
+            else hi = mid - 1;
+        }
+        out = s.substr(0, off[lo]) + "…";
     }
-    return out + "…";
+    if (cache.size() > 4096) cache.clear();
+    return cache.emplace(std::move(key), out).first->second;
 }
 
 // 按【高度】截断多行文本：先量全文，超了就二分码点前缀补省略号
@@ -142,8 +160,11 @@ void poster_placeholder(aino::Ui& ui, const Vod& v, const Rect& box, float radiu
 
 void poster(aino::Ui& ui, App& app, const Vod& v, const Rect& box, float radius) {
     const auto& th = ui.theme();
-    poster_placeholder(ui, v, box, radius);
-    if (auto img = app.posters.get(v.pic)) ui.draw_image(*img, box);
+    // 图片就绪时不再画占位渐变（每帧一次整块渐变填充纯属浪费）
+    const int px_w = int(box.w * ui.dpi_scale() + 0.5f);
+    auto img = app.posters.get(v.pic, px_w);
+    if (!img) poster_placeholder(ui, v, box, radius);
+    else ui.draw_image(*img, box);
     ui.stroke_rect(box, th.is_dark() ? Color(255, 255, 255, 18) : Color(0, 0, 0, 14), radius, 1.0f);
 }
 
@@ -211,9 +232,20 @@ int draw_grid(aino::Ui& ui, App& app, const std::vector<Vod>& items, const Rect&
     const float step = g.ch + g.gap;
     auto sc = ui.scroll(view, float(rows) * step);
     if (reset) sc.to(0.0f);
-    const Rows vis = visible_rows(view, sc.y(), rows, step);
+    // 滚轮一格是 44px 的硬跳变，看起来就是"卡"。把显示偏移按 0.35 缓动追上去，
+    // 中间补几帧，观感变成连续滑动；追平后不再请求帧，回到空闲 0% CPU。
+    static float anim = 0.0f;
+    const float target = sc.y();
+    if (reset) anim = target;
+    if (std::fabs(target - anim) > 0.4f) {
+        anim += (target - anim) * 0.35f;
+        ui.request_next_frame();
+    } else {
+        anim = target;
+    }
+    const Rows vis = visible_rows(view, anim, rows, step);
     for (int r = vis.i0; r <= vis.i1; ++r) {
-        const float ry = view.y + float(r) * step - sc.y();
+        const float ry = view.y + float(r) * step - anim;
         for (int c = 0; c < g.cols; ++c) {
             const int i = r * g.cols + c;
             const Rect box(view.x + float(c) * (g.cw + g.gap), ry, g.cw, g.ch);
@@ -675,8 +707,9 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     const float top = area.y + used;
     const float card_w = narrow ? area.w : std::min(area.w, 620.0f);
 
-    const float sources_h = 56.0f + float(app.sources.size()) * 46.0f;
-    const float total = 100.0f + 92.0f + 44.0f + sources_h + 96.0f + 130.0f + 60.0f;
+    const float row_h = app.sources.size() > 12 ? 40.0f : 46.0f;
+    const float sources_h = 46.0f + float(app.sources.size()) * row_h;
+    const float total = 100.0f + 92.0f + 44.0f + sources_h + 122.0f + 96.0f + 130.0f + 60.0f;
     auto sc = ui.scroll(Rect(area.x, top, area.w, area.bottom() - top), total);
     if (st.reset_scroll) sc.to(0.0f);
     float y = top - sc.y();
@@ -726,13 +759,52 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
         y += 92.0f + 18.0f;
     }
 
+    // 在线源清单
+    group("源清单（在线更新）");
+    {
+        const Rect c = card(104.0f);
+        const Rect r1 = row_at(c, 0, 36.0f);
+        ui.input(&app.feed_url, Rect(r1.x, r1.y + 4.0f, r1.w - 108.0f, 26.0f),
+                 Style().font(11.0f).hint("在线清单地址（JSON）"));
+        if (app.feed_busy) {
+            ui.spinner(Rect(r1.right() - 100.0f, r1.y + 8.0f, 18.0f, 18.0f), Style());
+            ui.muted_text("更新中…", Rect(r1.right() - 76.0f, r1.y + 4.0f, 76.0f, 26.0f),
+                          Style().font(11.0f).color(th.label3));
+        } else if (ui.button("立即更新", Rect(r1.right() - 100.0f, r1.y + 4.0f, 100.0f, 26.0f),
+                             Style().primary().font(11.5f))) {
+            app.refresh_sources_online(true);
+            ui.request_next_frame();
+        }
+        char when[64] = "从未更新";
+        if (app.feed_time > 0) {
+            const std::time_t t = static_cast<std::time_t>(app.feed_time);
+            std::tm tmv{};
+#ifdef _WIN32
+            localtime_s(&tmv, &t);
+#else
+            localtime_r(&t, &tmv);
+#endif
+            std::snprintf(when, sizeof when, "%02d-%02d %02d:%02d 更新 · %d 个源", tmv.tm_mon + 1,
+                          tmv.tm_mday, tmv.tm_hour, tmv.tm_min, app.feed_count);
+        }
+        const std::string when_s(when);
+        const std::string note = app.feed_note.empty() ? when_s : (when_s + " · " + app.feed_note);
+        ui.muted_text(elide(ui, note, c.w - 28.0f, 11.0f),
+                      Rect(c.x + 14.0f, c.y + 46.0f, c.w - 28.0f, 18.0f),
+                      Style().font(11.0f).color(th.label3));
+        ui.muted_text("改地址后点「立即更新」；清单拉不到时继续用本地列表，不影响使用。",
+                      Rect(c.x + 14.0f, c.y + 66.0f, c.w - 28.0f, 18.0f),
+                      Style().font(11.0f).color(th.label4));
+        y += 104.0f + 18.0f;
+    }
+
     // 数据源
     group("数据源（点击右侧开关启用）");
     {
         const Rect c = card(sources_h - 8.0f);
         for (size_t i = 0; i < app.sources.size(); ++i) {
             Source& s = app.sources[i];
-            const Rect r = row_at(c, int(i), 46.0f);
+            const Rect r = row_at(c, int(i), row_h);
             if (i > 0) ui.separator(Rect(r.x, r.y - 0.0f, r.w, 1.0f), Style());
             const bool active = int(i) == app.source_idx;
             ui.label((active ? "● " : "○ ") + s.name, Rect(r.x, r.y, 140.0f, r.h),
@@ -741,7 +813,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             ui.muted_text(state, Rect(r.x + 150.0f, r.y, 80.0f, r.h),
                           Style().font(11.0f).color(s.enabled && !s.groups[0].empty() ? th.green : th.label3));
             bool on = s.enabled;
-            if (ui.toggle(&on, Rect(r.right() - 46.0f, r.y + 11.0f, 44.0f, 24.0f))) {
+            if (ui.toggle(&on, Rect(r.right() - 46.0f, r.y + (row_h - 24.0f) * 0.5f, 44.0f, 24.0f))) {
                 s.enabled = on;
                 app.save_config();
                 ui.request_next_frame();
@@ -872,6 +944,7 @@ void draw_tabbar(aino::Ui& ui, App& app, const Rect& box) {
 }  // namespace
 
 void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
+    const auto t_frame0 = std::chrono::steady_clock::now();
     std::lock_guard<std::recursive_mutex> lk(app.mu);
     app.set_clock(ui.time());
 
@@ -953,6 +1026,36 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     }
 
     st.reset_scroll = false;
+
+    // ---- 帧耗时采样（只在不设 JUYING_TIMING 时零开销地跳过）----
+    if (std::getenv("JUYING_TIMING")) {
+        static bool beacon = false;
+        if (!beacon) {
+            beacon = true;
+            if (FILE* f = std::fopen((data_dir() + "/timing.log").c_str(), "a")) {
+                std::fprintf(f, "beacon timing=1 stress=%d\n", std::getenv("JUYING_STRESS") ? 1 : 0);
+                std::fclose(f);
+            }
+        }
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t_frame0).count();
+        static double sum = 0, mx = 0;
+        static int n = 0;
+        static int total = 0;
+        if (++total > 400) return;
+        sum = sum;
+        sum += ms;
+        if (ms > mx) mx = ms;
+        if (++n >= 10 || n == 1) {
+            if (FILE* f = std::fopen((data_dir() + "/timing.log").c_str(), "a")) {
+                std::fprintf(f, "frames=%d avg=%.2fms max=%.2fms page=%d items=%zu\n", n, sum / n, mx,
+                             int(app.page), app.items.size());
+                std::fclose(f);
+            }
+            sum = 0; mx = 0; n = 0;
+        }
+    }
+    if (std::getenv("JUYING_STRESS")) ui.request_next_frame();
 
     // Toast
     if (!app.toast.empty()) {

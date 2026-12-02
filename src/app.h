@@ -39,14 +39,16 @@ struct Hist {
 // 海报缓存：下载 → 解码 → 裁成 2:3 → 供 draw_image 使用。
 class PosterCache {
 public:
-    std::shared_ptr<aino::Image> get(const std::string& url);
+    // px_w：海报在屏幕上的**物理像素宽**。按目标尺寸预缩放并缓存，
+    // 绘制时就能走 1:1 贴图（否则每帧都要双线性重采样，一屏 10 张要 38ms）。
+    std::shared_ptr<aino::Image> get(const std::string& url, int px_w);
     void clear();
     int count() const;
     void set_waker(std::function<void()> w) { waker_ = std::move(w); }
     void set_limit(int n) { limit_ = n; }
 
 private:
-    void request(const std::string& url);
+    void request(const std::string& url, int px_w);
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<aino::Image>> map_;
@@ -79,7 +81,13 @@ public:
     int detail_route = 0;
     int theme_mode = 0;  // 0 浅 1 深
     std::string keyword;
-    std::string search_active_;  // 正在搜的词，用来吞掉重复触发
+    std::string search_active_;
+    // 源订阅：内置列表只是兜底，正常从在线清单拉，避免写死的地址烂在包里
+    std::string feed_url;
+    long long feed_time = 0;     // 上次成功更新的 unix 时间
+    int feed_count = 0;          // 上次更新拿到的源数量
+    bool feed_busy = false;
+    std::string feed_note;       // 上次更新的结果描述  // 正在搜的词，用来吞掉重复触发
     std::string player_path;
     std::string status;
     std::string toast;
@@ -114,6 +122,8 @@ public:
     void toggle_fav(const Vod& v);
     bool is_fav(const std::string& src, const std::string& id) const;
     void check_sources(bool all);
+    // 从 feed_url 拉在线源清单；force=false 时只在缓存过期（12 小时）才拉。
+    void refresh_sources_online(bool force);
     void toast_now(const std::string& text);
     void set_clock(float t);
 
