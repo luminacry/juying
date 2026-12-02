@@ -212,19 +212,6 @@ int draw_grid(aino::Ui& ui, App& app, const std::vector<Vod>& items, const Rect&
     auto sc = ui.scroll(view, float(rows) * step);
     if (reset) sc.to(0.0f);
     const Rows vis = visible_rows(view, sc.y(), rows, step);
-    if (std::getenv("JUYING_DEBUG")) {
-        static float last_off = -1.0f;
-        const float off = sc.y();
-        if (std::fabs(off - last_off) > 0.5f || std::fabs(ui.input().wheel) > 0.01f) {
-            last_off = off;
-            if (FILE* f = std::fopen((data_dir() + "/scroll.log").c_str(), "a")) {
-                std::fprintf(f, "wheel=%.2f off=%.1f max=%.1f view=%.1fx%.1f content=%.1f rows=%d i0=%d i1=%d\n",
-                             ui.input().wheel, off, sc.max_offset, view.w, view.h,
-                             float(rows) * step, rows, vis.i0, vis.i1);
-                std::fclose(f);
-            }
-        }
-    }
     for (int r = vis.i0; r <= vis.i1; ++r) {
         const float ry = view.y + float(r) * step - sc.y();
         for (int c = 0; c < g.cols; ++c) {
@@ -926,17 +913,6 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     const float h = ui.height();
     const bool narrow = w < kNarrow;
     ui.clear(th.window_bg);
-
-    if (std::getenv("JUYING_DEBUG")) {
-        const auto& in = ui.input();
-        if (in.pressed[0] || in.released[0]) {
-            if (FILE* f = std::fopen((data_dir() + "/input.log").c_str(), "a")) {
-                std::fprintf(f, "t=%.2f page=%d %s at %.0f,%.0f wheel=%.2f\n", ui.time(), int(app.page),
-                             in.pressed[0] ? "DOWN" : "UP  ", in.mouse.x, in.mouse.y, in.wheel);
-                std::fclose(f);
-            }
-        }
-    }
 
     // Esc = 返回（详情页）；手机上由系统返回键走 AINO 的 BACK
     if (app.page == Page::Detail && ui.input().key_pressed[aino::KEY_ESC]) {
