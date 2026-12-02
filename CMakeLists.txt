@@ -10,18 +10,22 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-add_executable(juying WIN32
-    src/main.cpp
+set(JY_CORE
     src/app.cpp
     src/api.cpp
     src/ui.cpp
     src/feed.cpp
     src/douban.cpp
     src/stream.cpp
-    src/net_win.cpp
 )
 
-target_include_directories(juying PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(WIN32)
+    add_executable(juying WIN32 src/main.cpp ${JY_CORE} src/net_win.cpp)
+else()
+    add_executable(juying src/main.cpp ${JY_CORE} src/net_linux.cpp)
+endif()
+
+target_include_directories(juying PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 if(MSVC)
     # 图标 + 版本信息（rc.exe 由构建脚本补齐 SDK 路径）
@@ -29,14 +33,33 @@ if(MSVC)
     target_compile_options(juying PRIVATE /utf-8 /EHsc /W3 /permissive-)
     # WIN32 子系统默认要 WinMain；这里仍用标准 main()，显式指定入口
     target_link_options(juying PRIVATE /ENTRY:mainCRTStartup)
+    target_link_libraries(juying PRIVATE
+        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid
+    )
 else()
-    target_compile_options(juying PRIVATE -O2 -Wall)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(X11 REQUIRED x11)
+    pkg_check_modules(FREETYPE REQUIRED freetype2)
+    pkg_check_modules(CURL REQUIRED libcurl)
+    pkg_check_modules(PNG REQUIRED libpng)
+    pkg_check_modules(JPEG REQUIRED libjpeg)
+    target_compile_options(juying PRIVATE -O2 -Wall -Wno-unused-parameter)
+    target_include_directories(juying PRIVATE
+        ${X11_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${CURL_INCLUDE_DIRS}
+        ${PNG_INCLUDE_DIRS} ${JPEG_INCLUDE_DIRS}
+    )
+    target_link_directories(juying PRIVATE
+        ${X11_LIBRARY_DIRS} ${FREETYPE_LIBRARY_DIRS} ${CURL_LIBRARY_DIRS}
+        ${PNG_LIBRARY_DIRS} ${JPEG_LIBRARY_DIRS}
+    )
+    target_link_libraries(juying PRIVATE
+        ${X11_LIBRARIES} ${FREETYPE_LIBRARIES} ${CURL_LIBRARIES}
+        ${PNG_LIBRARIES} ${JPEG_LIBRARIES} dl pthread
+    )
+    install(TARGETS juying RUNTIME DESTINATION bin)
 endif()
 
-target_link_libraries(juying PRIVATE
-    user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid
-)
-
+if(WIN32)
 # 开发期诊断台：不走 GUI，直接跑「列表 → 详情 → 直链探活」
 add_executable(jyprobe
     tools/diag.cpp
@@ -50,3 +73,4 @@ if(MSVC)
     target_compile_options(jyprobe PRIVATE /utf-8 /EHsc /W3)
 endif()
 target_link_libraries(jyprobe PRIVATE ole32 oleaut32 windowscodecs winhttp shell32)
+endif()

@@ -18,7 +18,7 @@
 | 详情 | 海报、年份/地区/类型/评分、主演、简介（超长可展开）、线路与剧集 |
 | 播放 | 解析播放地址（直链，或播放页里的 m3u8；master 列表自动挑码率）→ 验通第一个分片 → 交给本机播放器；本片线路与其它源**同时**开跑，谁先能放用谁 |
 | 记录 | 收藏与播放记录本地持久化，详情页出现「继续 第X集」 |
-| 榜单 | Netflix 热播 / 院线正在上映 / 豆瓣高分，取自豆瓣；点一部自动跨源找片，找不到就带着片名跳到搜索页 |
+| 榜单 | 热播推荐（实时热门剧集 + Netflix 电影）/ 院线正在上映 / 豆瓣高分；可一直下滑加载，点一部自动跨源找片 |
 | 源清单 | **多份**在线清单并行拉取后合并（12 小时缓存），按主机去重、按清单自带的可用率排序；任一份挂掉不影响其它 |
 | 源管理 | 开关、分类数量、自定义添加（名称 + 接口地址）；探测完自动把可用源排到前面 |
 | 外观 | 浅色 / 深色，即时切换 |
@@ -61,6 +61,17 @@ cmake --build build
 
 需要 Visual Studio（MSVC）与 Windows SDK（`rc.exe` 用于编图标资源）。
 
+**Linux（X11）**
+
+```sh
+sudo apt install build-essential cmake ninja-build pkg-config \
+    libx11-dev libfreetype-dev libfontconfig1-dev libcurl4-openssl-dev libjpeg-dev libpng-dev
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build      # 产物 build/juying
+```
+
+打 deb：`bash packaging/linux/make_deb.sh 0.2.0 build/juying dist`（需要 `dpkg-deb`）。
+
 **Android（arm64）**
 
 ```sh
@@ -72,12 +83,21 @@ python android/build_apk.py --doctor    # 只查工具链
 
 需要 SDK Platform 35、Build-Tools、NDK 26+、CMake、JDK 17。首次构建会下载 FreeType 2.13.3 源码并校验 SHA256。
 
+**三端产物由 CI 出**：推一个 `v*` tag 就会跑 `.github/workflows/release.yml`，
+构建 Windows 安装器（exe）、Debian 包（deb）和 APK，并直接发到 Releases。
+手动触发（workflow_dispatch）只出构件、不发布。本地打安装器：
+
+```sh
+python tools/make_installer.py --exe build/juying.exe --out dist
+```
+
 ## 用法
 
 - 「发现」页选源与分类浏览，点海报进详情，点剧集交给播放器；滚到底自动加载下一页，首页加载失败会自动换到下一个可用源。
-- 「榜单」页三部榜单（Netflix / 院线 / 豆瓣高分），点条目自动在启用的源里按片名找同一条。
+- 「榜单」页三部榜单（热播推荐 / 院线 / 豆瓣高分），下滑连续加载，点条目自动在启用的源里按片名找同一条。
 - 「搜索」跨所有启用的源聚合查询，结果按片名合并，卡片下方标注来自几个源。
-- 「设置」里可改主题、指定播放器路径、启停源、添加自定义源，以及配置源清单地址并手动更新。
+- 「设置」里可改主题、指定播放器路径、启停源、添加自定义源，配置源清单地址并手动更新；
+  「关于」里的「检查更新」会查 GitHub 最新 release，有新版本直接打开发布页。
 - 桌面版可用 `JUYING_SIZE=390x760` 按手机比例启动，预览窄屏布局。
 
 播放器：桌面自动探测 PotPlayer / VLC / mpv，都找不到时把链接复制到剪贴板；
@@ -101,7 +121,8 @@ maccms-source-checker。解析不绑定格式——`{"apis":[…]}`、`{"sources
   并在本片线路全失效时换源；全部失败会明确提示，不会让播放器弹黑屏。
 - **Android 版未在真机验证**：已验证编译、打包、`apksigner verify`，Java 桥的运行时行为未在设备上确认。
 - Android 无剪贴板接入（aino 的已知限制），手机上「复制链接」会退化成提示。
-- 海报在 Android 上用 `BitmapFactory`、Windows 上用 WIC 解码，按目标像素预缩放后缓存。
+- 海报在 Android 上用 `BitmapFactory`、Windows 上用 WIC、Linux 上用 libjpeg/libpng 解码，
+  按目标像素预缩放后缓存（同一时间最多 5 个下载，避免一屏 20 张一起冲）。
 
 ## 说明
 

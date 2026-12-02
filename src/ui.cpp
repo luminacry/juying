@@ -14,6 +14,7 @@
 #include "feed.h"
 #include "platform.h"
 #include "text.h"
+#include "version.h"
 
 namespace jy {
 
@@ -255,7 +256,9 @@ bool tile(aino::Ui& ui, App& app, const Vod& v, const Rect& box) {
     poster(ui, app, v, p, kPosterRadius);
     if (hov) {
         ui.set_cursor(Cursor::Hand);
-        ui.stroke_rect(p, th.tint.with_alpha(210), kPosterRadius, 2.0f);
+        // 内缩 1px：描边是以矩形边界为中心画的，贴到视口左边会被裁掉半条
+        ui.stroke_rect(Rect(p.x + 1.0f, p.y + 1.0f, p.w - 2.0f, p.h - 2.0f), th.tint.with_alpha(210),
+                       kPosterRadius - 1.0f, 2.0f);
     }
     corner_tag(ui, v.remarks, p);
 
@@ -290,9 +293,10 @@ Grid grid_for(float width, bool narrow) {
 }
 
 // 返回实际条目数，*clicked 是点中的下标。
-// auto_more：滚到接近底部就自动拿下一页 —— 不再需要点「加载更多」。
+// can_more + on_more：滚到接近底部就回调去拿下一页（首页/榜单共用一套逻辑）。
 int draw_grid(aino::Ui& ui, App& app, const std::vector<Vod>& items, const Rect& view, bool narrow,
-              bool loading, UiState& st, int* clicked, bool auto_more) {
+              bool loading, UiState& st, int* clicked, bool can_more,
+              const std::function<void()>& on_more) {
     const Grid g = grid_for(view.w, narrow);
     const int real = int(items.size());
     const int total = real + (loading ? g.cols : 0);
@@ -352,9 +356,9 @@ int draw_grid(aino::Ui& ui, App& app, const std::vector<Vod>& items, const Rect&
     }
 
     // 快到底就预取下一页：留在底部时下一帧自动接上，用户看不到"加载"这一步。
-    if (auto_more && !loading && app.list_page < app.list_pages && app.now >= app.next_more_at) {
+    if (can_more && !loading && on_more && app.now >= app.next_more_at) {
         const float content = float(rows) * step;
-        if (anim > 4.0f && anim + view.h >= content - step * 0.9f) app.load_more();
+        if (anim > 4.0f && anim + view.h >= content - step * 0.9f) on_more();
     }
     return real;
 }
@@ -369,7 +373,8 @@ void page_title(aino::Ui& ui, const Rect& area, const std::string& title, const 
         ui.muted_text(elide(ui, sub, area.w - 4.0f, 12.0f),
                       Rect(area.x, area.y + 34.0f, area.w - 4.0f, 18.0f),
                       Style().font(12.0f).color(th.label3));
-    *used = 60.0f;
+    ui.separator(Rect(area.x, area.y + 58.0f, area.w, 1.0f), Style());
+    *used = 68.0f;
 }
 
 std::string meta_line(const Vod& v) {
@@ -483,7 +488,8 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& s
             ui.request_next_frame();
         }
     } else {
-        draw_grid(ui, app, app.items, view, narrow, app.list_loading, st, &clicked, true);
+        draw_grid(ui, app, app.items, view, narrow, app.list_loading, st, &clicked,
+                  app.list_page < app.list_pages, [&] { app.load_more(); });
     }
     if (clicked >= 0) {
         app.open_detail(app.items[size_t(clicked)]);
@@ -583,7 +589,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         return;
     }
     int clicked = -1;
-    draw_grid(ui, app, app.results, view, narrow, app.search_busy, st, &clicked, false);
+    draw_grid(ui, app, app.results, view, narrow, app.search_busy, st, &clicked, false, {});
     if (clicked >= 0) {
         app.open_detail(app.results[size_t(clicked)]);
         ui.request_next_frame();
@@ -595,7 +601,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
 void page_charts(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& st) {
     const auto& th = ui.theme();
     float used = 0.0f;
-    page_title(ui, area, "榜单", "豆瓣口碑 · 院线正在上映 · Netflix 热播；点一部自动跨源找片源", &used);
+    page_title(ui, area, "榜单", "新剧热播 · 院线正在上映 · 豆瓣高分；点一部自动跨源找片源", &used);
     float y = area.y + used;
 
     std::vector<std::string> tabs{chart_title(0), chart_title(1), chart_title(2)};
@@ -648,7 +654,8 @@ void page_charts(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 
     int clicked = -1;
-    draw_grid(ui, app, items, view, narrow, app.chart_busy[tab], st, &clicked, false);
+    draw_grid(ui, app, items, view, narrow, app.chart_busy[tab], st, &clicked,
+              app.chart_more[tab], [&] { app.load_chart_more(tab); });
     if (clicked >= 0) {
         const Vod& v = items[size_t(clicked)];
         app.find_and_open(v.name, v.year);
@@ -712,7 +719,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         const int rows = (n + ep_cols - 1) / ep_cols;
         ep_h = float(rows) * 38.0f + 8.0f;
     }
-    const float total_h = 44.0f + head_h + 16.0f + routes_h + ep_h + 24.0f;
+    const float total_h = 48.0f + head_h + 16.0f + routes_h + ep_h + 24.0f;
 
     {
         auto sc = ui.scroll(Rect(area.x, area.y, area.w, area.h), total_h);
@@ -722,13 +729,25 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         }
         st.last_offset = sc.y();
         float y = area.y - sc.y();
-        // 顶栏：返回
-        Rect top(area.x, y, area.w, 36.0f);
-        if (ui.button("‹ 返回", Rect(top.x, top.y, 74.0f, 28.0f), Style().ghost().font(12.0f).left())) {
-            app.back();
-            ui.request_next_frame();
+        // 顶栏：返回。以前直接用 ghost 按钮、文字左对齐，字贴着矩形左边，
+        // 外边距为 0，看着像被切掉；这里自己画，留 10px 内边距 + 圆角悬停。
+        {
+            const Rect pill(area.x, y + 2.0f, 88.0f, 30.0f);
+            const bool hov = ui.hovered(pill);
+            if (hov) {
+                ui.fill_rect(pill, th.is_dark() ? Color(255, 255, 255, 16) : Color(0, 0, 0, 7), 9.0f);
+                ui.set_cursor(Cursor::Hand);
+            }
+            ui.label("‹", Rect(pill.x + 11.0f, pill.y, 12.0f, pill.h),
+                     Style().font(17.0f).color(hov ? th.label : th.label2));
+            ui.label("返回", Rect(pill.x + 26.0f, pill.y, pill.w - 26.0f, pill.h),
+                     Style().font(12.0f).color(hov ? th.label : th.label2));
+            if (tap(ui, pill)) {
+                app.back();
+                ui.request_next_frame();
+            }
         }
-        y += 40.0f;
+        y += 44.0f;
 
         if (app.detail_loading) {
             ui.progress(0.4f, Rect(area.x, y - 2.0f, area.w, 3.0f), Style());
@@ -1042,7 +1061,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     const float feed_h = 68.0f + 20.0f * float(app.feeds.size());
     const float player_h = narrow ? 106.0f : 92.0f;
     // 各段高度加起来（以前这个常量比实际少算 80 多像素，最后一屏内容被切掉）
-    const float total = 560.0f + feed_h + sources_h + (narrow ? 14.0f : 0.0f);
+    const float total = 600.0f + feed_h + sources_h + (narrow ? 14.0f : 0.0f);
     auto sc = ui.scroll(Rect(area.x, top, area.w, area.bottom() - top), total);
     if (st.restore_to >= 0.0f) {
         sc.to(st.restore_to);
@@ -1052,7 +1071,8 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     float y = top - sc.y();
 
     auto card = [&](float h) {
-        const Rect r(area.x, y, card_w, h);
+        // 卡片描边是沿矩形边界画的，贴着裁切区左边会被啃掉半条 → 右边也让 1px
+        const Rect r(area.x + 1.0f, y, card_w - 2.0f, h);
         ui.panel(r, Style().background(th.card_bg).corner(12).stroke(1.0f, th.separator));
         return r;
     };
@@ -1228,17 +1248,40 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     // 关于
     group("关于");
     {
-        const Rect c = card(84.0f);
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "聚影 0.1 · aino %s · 海报缓存 %d 张", AINO_VERSION, app.posters.count());
-        ui.label(buf, Rect(c.x + 14.0f, c.y + 12.0f, c.w - 28.0f, 20.0f), Style().font(12.5f));
-        ui.muted_text("数据目录：" + data_dir(), Rect(c.x + 14.0f, c.y + 36.0f, c.w - 28.0f, 18.0f),
+        const Rect c = card(118.0f);
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "聚影 v%s · aino %s · 海报缓存 %d 张", JY_VERSION, AINO_VERSION,
+                      app.posters.count());
+        ui.label(buf, Rect(c.x + 14.0f, c.y + 10.0f, c.w - 28.0f, 20.0f), Style().font(12.5f));
+        ui.muted_text(elide(ui, "数据目录：" + data_dir(), c.w - 28.0f, 11.0f),
+                      Rect(c.x + 14.0f, c.y + 32.0f, c.w - 28.0f, 18.0f),
                       Style().font(11.0f).color(th.label3));
-        if (ui.button("重新探测全部源", Rect(c.x + 14.0f, c.y + 54.0f, 132.0f, 24.0f),
-                      Style().ghost().font(11.0f).left())) {
-            app.check_sources(true);
+        // 检测更新：拉 GitHub 最新 release，有新版本就直接打开发布页
+        const Rect b1(c.x + 14.0f, c.y + 56.0f, 96.0f, 28.0f);
+        const Rect b2(c.x + 118.0f, c.y + 56.0f, 84.0f, 28.0f);
+        const Rect b3(c.right() - 152.0f, c.y + 56.0f, 138.0f, 28.0f);
+        if (app.update_busy) {
+            ui.spinner(Rect(b1.x + 2.0f, b1.y + 6.0f, 16.0f, 16.0f), Style());
+            ui.muted_text("检查中…", Rect(b1.x + 24.0f, b1.y, 100.0f, 28.0f),
+                          Style().font(11.5f).color(th.label3));
+        } else if (ui.button("检查更新", b1, Style().secondary().font(11.5f))) {
+            app.check_update();
+            ui.request_next_frame();
         }
-        y += 84.0f;
+        if (ui.button("发布页", b2, Style().ghost().font(11.5f))) {
+            open_external(JY_RELEASES_URL);
+            ui.request_next_frame();
+        }
+        if (b3.x > b2.right() + 8.0f &&
+            ui.button("重新探测全部源", b3, Style().ghost().font(11.0f))) {
+            app.check_sources(true);
+            ui.request_next_frame();
+        }
+        if (!app.update_note.empty())
+            ui.muted_text(elide(ui, app.update_note, c.w - 28.0f, 10.5f),
+                          Rect(c.x + 14.0f, c.y + 90.0f, c.w - 28.0f, 16.0f),
+                          Style().font(10.5f).color(th.tint));
+        y += 118.0f;
     }
 }
 
@@ -1330,9 +1373,12 @@ void draw_tabbar(aino::Ui& ui, App& app, const Rect& box, UiState& st) {
         const Rect r(box.x + float(i) * w, box.y, w, box.h);
         const bool active = app.page == tabs[i].page;
         const Color fg = active ? th.tint : th.label3;
-        ui.label(tabs[i].text, Rect(r.x, r.y + 6.0f, r.w, 24.0f),
+        if (active)
+            ui.fill_rect(Rect(r.x + 12.0f, r.y + 7.0f, r.w - 24.0f, r.h - 14.0f),
+                         th.tint.with_alpha(th.is_dark() ? 26 : 16), 12.0f);
+        ui.label(tabs[i].text, Rect(r.x, r.y + 8.0f, r.w, 26.0f),
                  Style().font(13.0f).center().weight(active ? 600 : 400).color(fg));
-        if (active) ui.fill_rect(Rect(r.x + r.w * 0.5f - 10.0f, r.bottom() - 8.0f, 20.0f, 3.0f), th.tint, 2.0f);
+        if (active) ui.fill_rect(Rect(r.x + r.w * 0.5f - 9.0f, r.y + 44.0f, 18.0f, 3.0f), th.tint, 2.0f);
         if (tap(ui, r)) {
             if (active) st.reset_scroll = true;   // 再点一次 = 回到顶部
             else app.go(tabs[i].page);
@@ -1409,12 +1455,12 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
 
     Rect screen(0.0f, 0.0f, w, h);
     if (narrow) {
-        const float bar = 58.0f;
+        const float bar = 64.0f;
         Rect content = screen;
         content.cut_bottom(bar);
         Rect body = content;
         // 顶部多留一点：Android 全屏主题下状态栏会压在内容上
-        body = body.inset(14.0f, 20.0f);
+        body = body.inset(18.0f, 18.0f);
         const Rect tabbar(0.0f, h - bar, w, bar);
         switch (app.page) {
             case Page::Home: page_home(ui, app, body, true, st); break;
@@ -1429,7 +1475,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
         Rect screen2(0.0f, 0.0f, w, h);
         const Rect side = screen2.cut_left(212.0f);
         Rect body = screen2;
-        body = body.inset(30.0f, 26.0f);
+        body = body.inset(34.0f, 26.0f);
         switch (app.page) {
             case Page::Home: page_home(ui, app, body, false, st); break;
             case Page::Search: page_search(ui, app, body, false, st); break;

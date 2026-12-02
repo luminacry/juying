@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=聚影
+GenericName=影视聚合播放器
+Comment=聚合公开采集源的浏览、搜索与播放
+Exec=juying
+Icon=juying
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=movie;tv;video;player;film;
+StartupWMClass=juying

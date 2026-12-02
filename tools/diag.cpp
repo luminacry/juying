@@ -138,9 +138,10 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "chart") {
         for (int tab = 0; tab < jy::kChartTabs; ++tab) {
             std::string err;
-            const auto items = jy::chart_fetch(tab, err);
-            std::printf("== tab %d %s: %zu 条 err=%s\n", tab, jy::chart_title(tab), items.size(),
-                        err.c_str());
+            const auto pg = jy::chart_fetch_page(tab, 0, err);
+            const auto& items = pg.items;
+            std::printf("== tab %d %s: %zu 条 more=%d err=%s\n", tab, jy::chart_title(tab), items.size(),
+                        pg.more ? 1 : 0, err.c_str());
             for (size_t i = 0; i < items.size() && i < 3; ++i)
                 std::printf("   %s | %s | %s | %.1f\n", items[i].name.c_str(), items[i].year.c_str(),
                             items[i].pic.c_str(), items[i].rate);
@@ -149,6 +150,20 @@ int main(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[1]) == "dump") return dump(argv[2]);
     if (argc > 2 && std::string(argv[1]) == "probe") return probe_variants(argv[2]);
+    if (argc > 1 && std::string(argv[1]) == "chartp") {
+        for (int tab = 0; tab < jy::kChartTabs; ++tab) {
+            for (int page = 0; page < 3; ++page) {
+                std::string err;
+                const jy::ChartPage pg = jy::chart_fetch_page(tab, page, err);
+                std::printf("tab %d page %d: %zu 条 more=%d err=%s", tab, page, pg.items.size(),
+                            pg.more ? 1 : 0, err.c_str());
+                if (!pg.items.empty())
+                    std::printf(" | %s ... %s", pg.items.front().name.c_str(), pg.items.back().name.c_str());
+                std::printf("\n");
+            }
+        }
+        return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "rate") {
         const int n = argc > 2 ? std::atoi(argv[2]) : 12;
         const int m = argc > 3 ? std::atoi(argv[3]) : 2;

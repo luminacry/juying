@@ -1,0 +1,148 @@
+name: release
+
+# 打 tag（v0.2.0）就会构建三端产物并发布 release；
+# 手动 dispatch 只出构件、不发布，方便验证。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_VERSION: "0.2.0"
+
+jobs:
+  windows:
+    name: Windows (exe + 安装器)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: 配置
+        run: cmake -S . -B build -A x64
+
+      - name: 编译
+        run: cmake --build build --config Release
+
+      - name: 打安装器
+        run: python tools/make_installer.py --exe build/Release/juying.exe --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux (deb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libx11-dev libfreetype-dev libfontconfig1-dev \
+            libcurl4-openssl-dev libjpeg-dev libpng-dev
+
+      - name: 配置
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: 编译
+        run: cmake --build build
+
+      - name: 打 deb
+        run: |
+          ver=$(sed -n 's/.*JY_VERSION "\(.*\)"/\1/p' src/version.h)
+          bash packaging/linux/make_deb.sh "$ver" build/juying dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.deb
+          if-no-files-found: error
+
+  android:
+    name: Android (apk)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: 安装 SDK 组件
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" \
+            "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: 打包 APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: python3 android/build_apk.py
+
+      - name: 重命名并归档
+        run: |
+          ver=$(sed -n 's/.*JY_VERSION "\(.*\)"/\1/p' src/version.h)
+          mkdir -p dist
+          cp android/build/juying.apk "dist/JuYing-${ver}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  publish:
+    name: 发布 release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 列出构件
+        run: ls -lh dist
+
+      - name: 创建 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes=$(cat <<'EOF'
+          ### 下载
+          - **Windows**：`JuYing-Setup-*-x64.exe`（双击安装，装到用户目录，不需要管理员）
+          - **Android**：`JuYing-*.apk`（Android 10+）
+          - **Debian/Ubuntu**：`juying_*_amd64.deb`（`sudo apt install ./juying_*.deb`）
+
+          ### 这一版
+          - 榜单改成可无限下滑：热播推荐先上实时热门剧集，再接 Netflix 电影；院线/高分同样分页
+          - 新增「检测更新」：设置 → 关于，直接查这个发布页并跳转
+          - UI 细节：返回按钮留白、悬停描边不再被裁切、底栏加高、海报下载并发上限
+          - 播放：本片线路与其它源并行赛跑，逐条验分片；连败的源自动换走
+
+          只做聚合与播放调用，不提供、不存储任何视频内容。
+          EOF
+          )
+          gh release create "$TAG" dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "聚影 ${TAG#v}" \
+            --notes "$notes"

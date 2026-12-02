@@ -19,6 +19,7 @@
 #include "json.h"
 #include "platform.h"
 #include "text.h"
+#include "version.h"
 
 namespace jy {
 namespace {
@@ -186,13 +187,28 @@ int year_num(const std::string& y) {
 
 void PosterCache::request(const std::string& url, int px_w, int px_h) {
     const std::string key = url + "#" + std::to_string(px_w) + "x" + std::to_string(px_h);
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (map_.count(key) || pending_.count(key)) return;
-        pending_[key] = true;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (map_.count(key) || pending_.count(key)) return;
+    pending_[key] = true;
+    queue_.push_back(Pending{url, px_w, px_h, key});
+    pump();
+}
+
+void PosterCache::pump() {
+    while (inflight_ < max_inflight_ && !queue_.empty()) {
+        const Pending p = std::move(queue_.front());
+        queue_.pop_front();
         ++inflight_;
+        std::thread([this, p] { run(p); }).detach();
     }
-    std::thread([this, url, px_w, px_h, key] {
+}
+
+void PosterCache::run(Pending p) {
+    const std::string& url = p.url;
+    const int px_w = p.w;
+    const int px_h = p.h;
+    const std::string& key = p.key;
+    {
         std::vector<uint8_t> bytes;
         RawImage raw;
         std::shared_ptr<aino::Image> img;
@@ -279,8 +295,9 @@ void PosterCache::request(const std::string& url, int px_w, int px_h) {
                 used_[key] = ++tick_;
             }
         }
-        if (waker_) waker_();
-    }).detach();
+        pump();          // 腾出名额，继续下一个
+    }
+    if (waker_) waker_();
 }
 
 std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int px_w, int px_h) {
@@ -1206,6 +1223,7 @@ bool App::is_fav(const std::string& src, const std::string& id) const {
     return false;
 }
 
+// 榜单：按页取，第二页起用 load_chart_more 追加（下滑自动触发）
 void App::load_chart(int tab, bool force) {
     if (tab < 0 || tab >= kChartTabs) return;
     {
@@ -1216,41 +1234,82 @@ void App::load_chart(int tab, bool force) {
         if (!force && chart_time[tab] > 0 && now - chart_time[tab] < 600 && !charts[tab].empty())
             return;
         chart_busy[tab] = true;
+        chart_page[tab] = 0;
         chart_note[tab] = "正在获取 " + std::string(chart_title(tab)) + "…";
     }
     wake();
+    fetch_chart(tab, 0);
+}
 
-    std::thread([this, tab] {
+void App::load_chart_more(int tab) {
+    if (tab < 0 || tab >= kChartTabs) return;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (chart_busy[tab] || !chart_more[tab]) return;
+        chart_busy[tab] = true;
+        chart_note[tab] = "正在加载更多…";
+    }
+    wake();
+    fetch_chart(tab, chart_page[tab] + 1);
+}
+
+void App::fetch_chart(int tab, int page) {
+    std::thread([this, tab, page] {
         std::string err;
-        std::vector<ChartItem> got = chart_fetch(tab, err);
+        const ChartPage pg = chart_fetch_page(tab, page, err);
         std::vector<Vod> items;
-        items.reserve(got.size());
-        for (auto& c : got) {
+        items.reserve(pg.items.size());
+        for (const auto& c : pg.items) {
             Vod v;
             v.name = c.name;
             v.pic = c.pic;
             v.year = c.year;
-            v.remarks = c.rate > 0.0 ? ("豆瓣 " + std::to_string(int(c.rate * 10 + 0.5) / 10) + "") : "";
+            v.type_name = c.extra;
+            v.src = "chart";           // 榜单没有采集源 id，标记一下
+            v.remarks = c.badge;       // 角标：剧集 · 26集全 / 电影 / 院线
             if (c.rate > 0.0) {
                 char buf[16];
                 std::snprintf(buf, sizeof buf, "%.1f", c.rate);
-                v.remarks = std::string("豆瓣 ") + buf;
+                v.remarks = buf;       // 有评分就优先显示评分
+                v.score = c.rate;
             }
-            v.type_name = c.extra;
             items.push_back(std::move(v));
         }
+
         std::lock_guard<std::recursive_mutex> lk(mu);
         chart_busy[tab] = false;
         if (items.empty()) {
-            chart_note[tab] = "没取到榜单" + (err.empty() ? std::string() : "（" + err + "）");
-            // 失败也要记时间：否则图表页每帧都会重新发起请求（原来源一直拉不到就刷屏）
+            if (page == 0) {
+                charts[tab].clear();
+                chart_note[tab] = "没取到榜单" + (err.empty() ? std::string() : "（" + err + "）");
+            } else {
+                chart_note[tab] = "已经到底了";
+            }
+            // 失败也要记时间：否则榜单页每帧都会重新发起请求
             chart_time[tab] = static_cast<long long>(std::time(nullptr));
+            chart_more[tab] = false;
+            next_more_at = g_clock.load() + 4.0f;
             wake();
             return;
         }
-        charts[tab] = std::move(items);
+        if (page == 0) charts[tab].clear();
+        // 跨页去重：豆瓣同一个片会在电影/剧集里都出现
+        std::unordered_map<std::string, bool> seen;
+        for (const auto& v : charts[tab]) seen[v.name] = true;
+        int added = 0;
+        for (auto& v : items) {
+            if (seen.count(v.name)) continue;
+            seen[v.name] = true;
+            charts[tab].push_back(std::move(v));
+            ++added;
+        }
+        chart_page[tab] = page;
+        chart_more[tab] = pg.more;
         chart_time[tab] = static_cast<long long>(std::time(nullptr));
-        chart_note[tab] = std::to_string(charts[tab].size()) + " 部";
+        const int total = int(charts[tab].size());
+        chart_note[tab] = std::to_string(total) + " 部" + (pg.more ? " · 下滑加载更多" : " · 已经到底");
+        if (page > 0 && added == 0) chart_more[tab] = false;   // 源不认分页时别死循环
+        next_more_at = 0.0f;
         wake();
     }).detach();
 }
@@ -1524,6 +1583,53 @@ void App::reorder_by_health() {
             return;
         }
     source_idx = 0;
+}
+
+void App::check_update() {
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (update_busy) return;
+        update_busy = true;
+        update_note = "正在检查更新…";
+    }
+    wake();
+    std::thread([this] {
+        const Resp r = http_get_text(JY_RELEASES_API, 12000);
+        std::string tag, html = JY_RELEASES_URL, note;
+        if (r.ok()) {
+            JVal root;
+            if (json_parse(r.body, root)) {
+                tag = trim(root.s("tag_name"));
+                const std::string u = root.s("html_url");
+                if (!u.empty()) html = u;
+            }
+        }
+        // tag 形如 v0.2.1；只比较 "0.2.1" 部分
+        auto ver_of = [](std::string t) {
+            if (!t.empty() && (t[0] == 'v' || t[0] == 'V')) t.erase(0, 1);
+            return t;
+        };
+        const std::string latest = ver_of(tag);
+        const bool newer = !latest.empty() && latest != JY_VERSION && latest > JY_VERSION;
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        update_busy = false;
+        if (!r.ok()) {
+            update_note = "检查失败（" + (r.err.empty() ? "HTTP " + std::to_string(r.status) : r.err) + "）";
+            toast_now("检查更新失败，网络问题？");
+        } else if (newer) {
+            update_note = "发现新版本 " + tag + "，正在打开发布页";
+            toast_now("发现新版本 " + tag);
+            open_external(html);
+        } else if (!latest.empty()) {
+            update_note = "已是最新版本 v" + std::string(JY_VERSION);
+            toast_now("已是最新版本");
+        } else {
+            update_note = "还没有发布版本，先去仓库看看";
+            toast_now("暂未发布 release");
+            open_external("https://github.com/" JY_REPO "/releases");
+        }
+        wake();
+    }).detach();
 }
 
 void App::toast_now(const std::string& text) {

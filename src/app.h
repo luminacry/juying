@@ -1,6 +1,7 @@
 ﻿// 应用状态与业务动作。所有跨线程状态都在 mu 下读写；工作线程完成后调用 waker 唤醒窗口。
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -48,15 +49,27 @@ public:
     void set_limit(int n) { limit_ = n; }
 
 private:
+    struct Pending {
+        std::string url;
+        int w = 0;
+        int h = 0;
+        std::string key;
+    };
+
     void request(const std::string& url, int px_w, int px_h);
+    void pump();            // 拉起排队中的请求（调用时须持有 mu_）
+    void run(Pending p);
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<aino::Image>> map_;
     std::unordered_map<std::string, unsigned long long> used_;
-    std::map<std::string, bool> pending_;
+    std::unordered_map<std::string, bool> pending_;
+    std::deque<Pending> queue_;
     unsigned long long tick_ = 0;
     int inflight_ = 0;
-    int limit_ = 36;
+    // 同时最多 5 个下载：一屏 20 张一起冲会把连接池和 UI 线程都拖住（切换页面尤其明显）
+    int max_inflight_ = 5;
+    int limit_ = 96;
     std::function<void()> waker_;
 };
 
@@ -84,10 +97,12 @@ public:
     std::string search_active_;
 
     // ---- 榜单（豆瓣数据）----
-    std::vector<Vod> charts[3];      // 0 Netflix 热播 / 1 院线热播 / 2 豆瓣高分
+    std::vector<Vod> charts[3];      // 0 热播推荐 / 1 院线热播 / 2 豆瓣高分
     bool chart_busy[3] = {false, false, false};
     long long chart_time[3] = {0, 0, 0};
     std::string chart_note[3];
+    int chart_page[3] = {0, 0, 0};         // 已加载到第几页（0 起）
+    bool chart_more[3] = {false, false, false};  // 还能不能往下刷
     int chart_tab = 0;
     bool finding = false;            // 正在跨源找榜单里点中的片
     std::string finding_name;
@@ -108,6 +123,9 @@ public:
     std::string player_path;
     std::string status;     // 列表/源的状态（首页标题下面那行）
     std::string play_note;  // 播放这条链路的状态（详情页操作行下面那行）
+    // 检测更新
+    std::string update_note;
+    bool update_busy = false;
     bool play_busy = false; // 正在解析上一条：别让连点开出一堆播放器
     std::string toast;
     float toast_until = 0.0f;
@@ -155,11 +173,14 @@ public:
     bool is_fav(const std::string& src, const std::string& id) const;
     void check_sources(bool all);
     void load_chart(int tab, bool force);
+    void load_chart_more(int tab);
     // 榜单条目只有片名，没有采集站 id：到启用的源里按名字找一条，找到就打开详情。
     void find_and_open(const std::string& name, const std::string& year);
     // 拉所有在线清单并合并；force=false 时只在缓存过期（12 小时）才拉。
     void refresh_sources_online(bool force);
     void toast_now(const std::string& text);
+    // 查 GitHub 上最新 release：有新版本就让调用方打开发布页
+    void check_update();
     void set_clock(float t);
 
     Source* current_source();
@@ -173,6 +194,7 @@ private:
     void reorder_by_health();
     int probe_pending_ = 0;
 
+    void fetch_chart(int tab, int page);
     int list_gen_ = 0;
     int search_gen_ = 0;
     int detail_gen_ = 0;

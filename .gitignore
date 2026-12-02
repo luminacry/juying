@@ -1,6 +1,7 @@
 /.workbuddy/
 
 # ---------- 构建产物：一律不进版本库 ----------
+/dist/
 # 桌面 MSVC + Ninja
 /build/
 /.build/
