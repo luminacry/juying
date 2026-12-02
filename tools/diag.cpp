@@ -49,9 +49,12 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 const std::string& url = rt.eps[0].url;
-                const int p = jy::probe_url(url, 12000);
-                std::printf("      route %-10s ep0=%-8s probe=%d url=%s\n", rt.name.c_str(),
-                            rt.eps[0].name.c_str(), p, url.size() > 110 ? url.substr(0, 110).c_str() : url.c_str());
+                const jy::Stream st = jy::resolve_stream(url, std::string(), 9000);
+                std::printf("      route %-10s ep0=%-8s kind=%d url=%s\n", rt.name.c_str(),
+                            rt.eps[0].name.c_str(), st.kind,
+                            url.size() > 100 ? url.substr(0, 100).c_str() : url.c_str());
+                if (st.ok() && st.url != url)
+                    std::printf("          -> 解析出 %s\n", st.url.substr(0, 110).c_str());
             }
         }
     }

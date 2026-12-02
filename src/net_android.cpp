@@ -241,7 +241,7 @@ bool call_context_action(const char* method, const std::string& url) {
 
 }  // namespace
 
-std::string launch_player(const std::string& url, const std::string&) {
+std::string launch_player(const std::string& url, const std::string&, const std::string&) {
     return call_context_action("openVideo", url) ? "系统播放器" : std::string();
 }
 

@@ -261,7 +261,7 @@ std::string meta_line(const Vod& v) {
 
 // ---------------------------------------------------------------- 首页
 
-void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow) {
+void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, bool reset) {
     const auto& th = ui.theme();
     float used = 0.0f;
     page_title(ui, area, "发现", app.status, &used);
@@ -311,7 +311,7 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow) {
     if (app.items.empty() && !app.list_loading) {
         ui.empty_state("这个分类还没有内容", "换个分类或换一个源试试", view, Style());
     } else {
-        draw_grid(ui, app, app.items, view, narrow, app.list_loading, &clicked);
+        draw_grid(ui, app, app.items, view, narrow, app.list_loading, reset, &clicked);
     }
     if (clicked >= 0) {
         app.open_detail(app.items[size_t(clicked)]);
@@ -356,6 +356,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         }
     }
     if (ui.input().key_pressed[aino::KEY_ENTER] && !app.keyword.empty()) {
+        st.search_due = -1.0f;   // 回车已经把搜索提前了，别再让防抖重复触发
         app.search(app.keyword);
         ui.request_next_frame();
     }
@@ -381,7 +382,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         return;
     }
     int clicked = -1;
-    draw_grid(ui, app, app.results, view, narrow, app.search_busy, &clicked);
+    draw_grid(ui, app, app.results, view, narrow, app.search_busy, st.reset_scroll, &clicked);
     if (clicked >= 0) {
         app.open_detail(app.results[size_t(clicked)]);
         ui.request_next_frame();
@@ -427,6 +428,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
 
     {
         auto sc = ui.scroll(Rect(area.x, area.y, area.w, area.h), total_h);
+        if (st.reset_scroll) sc.to(0.0f);
         float y = area.y - sc.y();
         // 顶栏：返回
         Rect top(area.x, y, area.w, 36.0f);
@@ -461,12 +463,10 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
             ui.label(body_show, Rect(info.x, iy, info.w, body_h), body_style);
             iy += body_h + 2.0f;
             if (can_expand) {
-                const Rect more(info.x, iy, 86.0f, 16.0f);
-                const bool hov = ui.hovered(more);
-                if (hov) ui.set_cursor(Cursor::Hand);
+                const Rect more(info.x, iy, 96.0f, 20.0f);
                 ui.label(st.detail_expanded ? "收起" : "展开全部", more,
                          Style().font(11.0f).weight(500).color(th.tint));
-                if (hov && ui.input().pressed[0]) {
+                if (tap(ui, more)) {
                     st.detail_expanded = !st.detail_expanded;
                     ui.request_next_frame();
                 }
@@ -578,7 +578,12 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
             return;
         }
         const float row_h = narrow ? 84.0f : 92.0f;
-        ui.scroll(view, int(app.favs.size()), row_h, [&](int i, const Rect& row) {
+        {
+        auto sc = ui.scroll(view, float(int(app.favs.size())) * row_h);
+        if (st.reset_scroll) sc.to(0.0f);
+        const Rows vis = visible_rows(view, sc.y(), int(app.favs.size()), row_h);
+        for (int i = vis.i0; i <= vis.i1; ++i) {
+            const Rect row(view.x, view.y + float(i) * row_h - sc.y(), view.w, row_h);
             const Fav& f = app.favs[size_t(i)];
             const bool hov = ui.hovered(row);
             if (hov) {
@@ -600,7 +605,7 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
             ui.label(elide(ui, meta, row.w - tw - 40.0f, 11.5f),
                      Rect(tx, row.y + 32.0f, row.w - tw - 40.0f, 16.0f),
                      Style().font(11.5f).color(th.label3));
-            if (hov && ui.input().pressed[0]) {
+            if (tap(ui, row)) {
                 Vod open;
                 open.src = f.src;
                 open.id = f.id;
@@ -611,14 +616,20 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
                 app.open_detail(open);
                 ui.request_next_frame();
             }
-        });
+        }
+        }
     } else {
         if (app.hist.empty()) {
             ui.empty_state("还没有播放记录", "选一集播放后会自动记下", view, Style());
             return;
         }
         const float row_h = narrow ? 84.0f : 92.0f;
-        ui.scroll(view, int(app.hist.size()), row_h, [&](int i, const Rect& row) {
+        {
+        auto sc = ui.scroll(view, float(int(app.hist.size())) * row_h);
+        if (st.reset_scroll) sc.to(0.0f);
+        const Rows vis = visible_rows(view, sc.y(), int(app.hist.size()), row_h);
+        for (int i = vis.i0; i <= vis.i1; ++i) {
+            const Rect row(view.x, view.y + float(i) * row_h - sc.y(), view.w, row_h);
             const Hist& h = app.hist[size_t(i)];
             const bool hov = ui.hovered(row);
             if (hov)
@@ -640,7 +651,8 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
                 app.play_url_direct(h.url, h.ep);
                 ui.request_next_frame();
             }
-            if (hov && ui.input().pressed[0] && !btn.contains(ui.input().mouse)) {
+            // 「继续播放」按下的那次点击不能被整行接走，否则会同时开播又跳详情
+            if (tap(ui, row, &btn)) {
                 Vod open;
                 open.src = h.src;
                 open.id = h.id;
@@ -649,7 +661,8 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
                 app.open_detail(open);
                 ui.request_next_frame();
             }
-        });
+        }
+        }
     }
 }
 
@@ -665,6 +678,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     const float sources_h = 56.0f + float(app.sources.size()) * 46.0f;
     const float total = 100.0f + 92.0f + 44.0f + sources_h + 96.0f + 130.0f + 60.0f;
     auto sc = ui.scroll(Rect(area.x, top, area.w, area.bottom() - top), total);
+    if (st.reset_scroll) sc.to(0.0f);
     float y = top - sc.y();
 
     auto card = [&](float h) {
@@ -848,7 +862,7 @@ void draw_tabbar(aino::Ui& ui, App& app, const Rect& box) {
         ui.label(tabs[i].text, Rect(r.x, r.y + 6.0f, r.w, 24.0f),
                  Style().font(13.0f).center().weight(active ? 600 : 400).color(fg));
         if (active) ui.fill_rect(Rect(r.x + r.w * 0.5f - 10.0f, r.bottom() - 8.0f, 20.0f, 3.0f), th.tint, 2.0f);
-        if (hit(ui, r)) {
+        if (tap(ui, r)) {
             app.go(tabs[i].page);
             ui.request_next_frame();
         }
@@ -873,11 +887,38 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
         app.search(app.keyword);
     }
 
+    // 换了片 / 换了源 / 换了分类 / 换了标签：把这一屏的滚动位置归零。
+    // 以前偏移按"视口矩形"记忆，换内容后还停在旧偏移，屏幕直接是空白 —— 像卡死。
+    {
+        std::string vk;
+        switch (app.page) {
+            case Page::Home: {
+                const Source* s = app.current_source();
+                vk = "h|" + std::string(s ? s->key : "") + "|" + std::to_string(app.category);
+                break;
+            }
+            case Page::Search: vk = "s|" + app.keyword; break;
+            case Page::Detail: vk = "d|" + app.cur.src + "|" + app.cur.id; break;
+            case Page::Library: vk = "l|" + std::to_string(st.lib_tab); break;
+            default: vk = "cfg"; break;
+        }
+        if (vk != st.view_key) {
+            st.view_key = vk;
+            st.reset_scroll = true;
+        }
+    }
+
     const auto& th = ui.theme();
     const float w = ui.width();
     const float h = ui.height();
     const bool narrow = w < kNarrow;
     ui.clear(th.window_bg);
+
+    // Esc = 返回（详情页）；手机上由系统返回键走 AINO 的 BACK
+    if (app.page == Page::Detail && ui.input().key_pressed[aino::KEY_ESC]) {
+        app.back();
+        ui.request_next_frame();
+    }
 
     Rect screen(0.0f, 0.0f, w, h);
     if (narrow) {
@@ -886,4 +927,39 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
         content.cut_bottom(bar);
         Rect body = content;
         // 顶部多留一点：Android 全屏主题下状态栏会压在内容上
-        bod
+        body = body.inset(14.0f, 20.0f);
+        const Rect tabbar(0.0f, h - bar, w, bar);
+        switch (app.page) {
+            case Page::Home: page_home(ui, app, body, true, st.reset_scroll); break;
+            case Page::Search: page_search(ui, app, body, true, st); break;
+            case Page::Detail: page_detail(ui, app, body, true, st); break;
+            case Page::Library: page_library(ui, app, body, true, st); break;
+            case Page::Settings: page_settings(ui, app, body, true, st); break;
+        }
+        draw_tabbar(ui, app, tabbar);
+    } else {
+        Rect screen2(0.0f, 0.0f, w, h);
+        const Rect side = screen2.cut_left(212.0f);
+        Rect body = screen2;
+        body = body.inset(30.0f, 26.0f);
+        switch (app.page) {
+            case Page::Home: page_home(ui, app, body, false, st.reset_scroll); break;
+            case Page::Search: page_search(ui, app, body, false, st); break;
+            case Page::Detail: page_detail(ui, app, body, false, st); break;
+            case Page::Library: page_library(ui, app, body, false, st); break;
+            case Page::Settings: page_settings(ui, app, body, false, st); break;
+        }
+        draw_sidebar(ui, app, side);
+    }
+
+    st.reset_scroll = false;
+
+    // Toast
+    if (!app.toast.empty()) {
+        const float tw = std::min(w - 60.0f, ui.text_width(app.toast, 12.5f) + 44.0f);
+        const Rect box((w - tw) * 0.5f, h - (narrow ? 96.0f : 54.0f), tw, 34.0f);
+        ui.toast(app.toast, box, Style().font(12.5f));
+    }
+}
+
+}  // namespace jy

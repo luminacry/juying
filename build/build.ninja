@@ -89,6 +89,16 @@ build CMakeFiles\juying.dir\src\ui.cpp.obj: CXX_COMPILER__juying_unscanned_Relea
   TARGET_PDB = juying.pdb
   TARGET_SUPPORT_DIR = CMakeFiles\juying.dir
 
+build CMakeFiles\juying.dir\src\stream.cpp.obj: CXX_COMPILER__juying_unscanned_Release C$:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying\src\stream.cpp || cmake_object_order_depends_target_juying
+  CONFIG = Release
+  FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++17 -MT /utf-8 /EHsc /W3 /permissive-
+  INCLUDES = -IC:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying
+  OBJECT_DIR = CMakeFiles\juying.dir
+  OBJECT_FILE_DIR = CMakeFiles\juying.dir\src
+  TARGET_COMPILE_PDB = CMakeFiles\juying.dir\
+  TARGET_PDB = juying.pdb
+  TARGET_SUPPORT_DIR = CMakeFiles\juying.dir
+
 build CMakeFiles\juying.dir\src\net_win.cpp.obj: CXX_COMPILER__juying_unscanned_Release C$:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying\src\net_win.cpp || cmake_object_order_depends_target_juying
   CONFIG = Release
   FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++17 -MT /utf-8 /EHsc /W3 /permissive-
@@ -107,7 +117,7 @@ build CMakeFiles\juying.dir\src\net_win.cpp.obj: CXX_COMPILER__juying_unscanned_
 #############################################
 # Link the executable juying.exe
 
-build juying.exe: CXX_EXECUTABLE_LINKER__juying_Release CMakeFiles\juying.dir\src\main.cpp.obj CMakeFiles\juying.dir\src\app.cpp.obj CMakeFiles\juying.dir\src\api.cpp.obj CMakeFiles\juying.dir\src\ui.cpp.obj CMakeFiles\juying.dir\src\net_win.cpp.obj
+build juying.exe: CXX_EXECUTABLE_LINKER__juying_Release CMakeFiles\juying.dir\src\main.cpp.obj CMakeFiles\juying.dir\src\app.cpp.obj CMakeFiles\juying.dir\src\api.cpp.obj CMakeFiles\juying.dir\src\ui.cpp.obj CMakeFiles\juying.dir\src\stream.cpp.obj CMakeFiles\juying.dir\src\net_win.cpp.obj
   CONFIG = Release
   FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -MT
   LINK_FLAGS = /machine:x64 /INCREMENTAL:NO /subsystem:windows /ENTRY:mainCRTStartup
@@ -150,6 +160,16 @@ build CMakeFiles\jyprobe.dir\src\api.cpp.obj: CXX_COMPILER__jyprobe_unscanned_Re
   TARGET_PDB = jyprobe.pdb
   TARGET_SUPPORT_DIR = CMakeFiles\jyprobe.dir
 
+build CMakeFiles\jyprobe.dir\src\stream.cpp.obj: CXX_COMPILER__jyprobe_unscanned_Release C$:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying\src\stream.cpp || cmake_object_order_depends_target_jyprobe
+  CONFIG = Release
+  FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++17 -MT /utf-8 /EHsc /W3
+  INCLUDES = -IC:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying -IC:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying\src
+  OBJECT_DIR = CMakeFiles\jyprobe.dir
+  OBJECT_FILE_DIR = CMakeFiles\jyprobe.dir\src
+  TARGET_COMPILE_PDB = CMakeFiles\jyprobe.dir\
+  TARGET_PDB = jyprobe.pdb
+  TARGET_SUPPORT_DIR = CMakeFiles\jyprobe.dir
+
 build CMakeFiles\jyprobe.dir\src\net_win.cpp.obj: CXX_COMPILER__jyprobe_unscanned_Release C$:\Users\admin\WorkBuddy\2026-12-02-15-04-15\juying\src\net_win.cpp || cmake_object_order_depends_target_jyprobe
   CONFIG = Release
   FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++17 -MT /utf-8 /EHsc /W3
@@ -168,7 +188,7 @@ build CMakeFiles\jyprobe.dir\src\net_win.cpp.obj: CXX_COMPILER__jyprobe_unscanne
 #############################################
 # Link the executable jyprobe.exe
 
-build jyprobe.exe: CXX_EXECUTABLE_LINKER__jyprobe_Release CMakeFiles\jyprobe.dir\tools\diag.cpp.obj CMakeFiles\jyprobe.dir\src\api.cpp.obj CMakeFiles\jyprobe.dir\src\net_win.cpp.obj
+build jyprobe.exe: CXX_EXECUTABLE_LINKER__jyprobe_Release CMakeFiles\jyprobe.dir\tools\diag.cpp.obj CMakeFiles\jyprobe.dir\src\api.cpp.obj CMakeFiles\jyprobe.dir\src\stream.cpp.obj CMakeFiles\jyprobe.dir\src\net_win.cpp.obj
   CONFIG = Release
   FLAGS = /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -MT
   LINK_FLAGS = /machine:x64 /INCREMENTAL:NO /subsystem:console

@@ -15,6 +15,7 @@ add_executable(juying WIN32
     src/app.cpp
     src/api.cpp
     src/ui.cpp
+    src/stream.cpp
     src/net_win.cpp
 )
 
@@ -36,6 +37,7 @@ target_link_libraries(juying PRIVATE
 add_executable(jyprobe
     tools/diag.cpp
     src/api.cpp
+    src/stream.cpp
     src/net_win.cpp
 )
 target_include_directories(jyprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
