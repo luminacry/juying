@@ -439,6 +439,8 @@ void App::boot() {
     posters.set_limit(80);
     check_sources(false);
     load_home(true);
+    // 顺手把榜单第一页取回来：切到「榜单」时直接有内容，不用先看一屏骨架
+    load_chart(0, false);
     // 清单过期（或首次运行）就去拉一次；失败不影响内置源可用
     if (feed_time == 0 || static_cast<long long>(std::time(nullptr)) - feed_time > kFeedStaleSec) {
         refresh_sources_online(true);
