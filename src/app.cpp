@@ -84,17 +84,19 @@ constexpr long long kFeedStaleSec = 12 * 3600;
 // 合并后的源数量上限：再多也不会一次探活完，反而拖慢启动
 constexpr size_t kMaxSources = 32;
 
+// 参考 7788dev/PandaTv resources/play-sources.json 实测精选的 9 个纯净主力源：
+// 放弃默认自动拉野生 32 源清单（易混入老色X/玉兔/辣椒等成人脏站），改用高可用干净源，
+// 并配合 stream.cpp 里的源专属 adPaths / fingerprint 五重证据切片去广告。
 const Seed kSeeds[] = {
-    {"jy", "金鹰资源", "https://jyzyapi.com/api.php/provide/vod"},
-    {"md", "魔都资源", "https://caiji.moduapi.cc/api.php/provide/vod"},
-    {"hy", "虎牙资源", "https://www.huyaapi.com/api.php/provide/vod"},
-    {"wj", "无尽资源", "https://api.wujinapi.com/api.php/provide/vod"},
-    {"lz", "量子资源", "https://cj.lziapi.com/api.php/provide/vod"},
-    {"bf", "暴风资源", "https://bfzyapi.com/api.php/provide/vod"},
-    {"gs", "光速资源", "https://api.guangsuapi.com/api.php/provide/vod"},
-    {"ff", "非凡资源", "https://cj.ffzyapi.com/api.php/provide/vod"},
-    {"js", "极速资源", "https://jszyapi.com/api.php/provide/vod"},
-    {"sb", "素博资源", "https://subocaiji.com/api.php/provide/vod"},
+    {"lzi",     "量子资源", "https://cj.lzcaiji.com/api.php/provide/vod"},
+    {"modu",    "魔都资源", "https://www.mdzyapi.com/api.php/provide/vod"},
+    {"ffzy",    "非凡资源", "https://api.ffzyapi.com/api.php/provide/vod"},
+    {"ukzy",    "U酷资源",  "https://api.ukuapi88.com/api.php/provide/vod"},
+    {"hongniu", "红牛资源", "https://www.hongniuzy2.com/api.php/provide/vod"},
+    {"ikun",    "爱坤资源", "https://ikunzyapi.com/api.php/provide/vod"},
+    {"guangsu", "光速资源", "https://api.guangsuapi.com/api.php/provide/vod"},
+    {"wujin",   "无尽资源", "https://api.wujinapi.com/api.php/provide/vod"},
+    {"360zy",   "360资源",  "https://360zy.com/api.php/provide/vod"},
 };
 
 // 清单地址：只要是 http(s) 就认（清单本身不是采集接口，别用 looks_like_cms_api 判）
@@ -229,13 +231,17 @@ void PosterCache::run(Pending p) {
             }
         }
         if (got) {
-            // 裁成 2:3，避免 draw_image 拉伸变形
-            const double want = 2.0 / 3.0;
+            // 按请求的目标宽高比精确裁剪（支持 2:3 竖海报、16:9 横卡与全宽巨幕 Hero），避免拉伸变形
+            const double want = double(std::max(1, px_w)) / double(std::max(1, px_h));
             int cw = raw.w, ch = raw.h;
-            if (double(raw.w) / double(raw.h) > want) cw = int(raw.h * want);
-            else ch = int(raw.w / want);
-            if (cw > 0 && ch > 0 && (cw != raw.w || ch != raw.h)) {
-                const int x0 = (raw.w - cw) / 2, y0 = (raw.h - ch) / 2;
+            if (double(raw.w) / double(raw.h) > want) cw = int(std::lround(raw.h * want));
+            else ch = int(std::lround(raw.w / want));
+            cw = std::max(1, std::min(raw.w, cw));
+            ch = std::max(1, std::min(raw.h, ch));
+            if (cw != raw.w || ch != raw.h) {
+                const int x0 = (raw.w - cw) / 2;
+                // 竖图裁横图时偏向中上部（25%），避免人物头顶或片名被切掉
+                const int y0 = (want > 1.05 && raw.h > ch) ? (raw.h - ch) / 4 : (raw.h - ch) / 2;
                 std::vector<uint8_t> cropped(size_t(cw) * size_t(ch) * 4u);
                 for (int y = 0; y < ch; ++y) {
                     const uint8_t* src_row = raw.rgba.data() + (size_t(y + y0) * size_t(raw.w) + size_t(x0)) * 4u;
@@ -248,9 +254,9 @@ void PosterCache::run(Pending p) {
             // 缩放到精确的目标像素：这样 draw_image 能走 1:1 快路径
             resize_bilinear(raw, std::max(1, px_w), std::max(1, px_h));
 
-            // 圆角做进像素里：draw_image 只吃矩形，靠 alpha 让背景透出来
-            {
-                const float r = std::max(6.0f, float(raw.w) * 0.045f);
+            // 巨幕横幅（>=640px）保持直角全出血；常规海报卡使用优雅圆角（~8-10px）
+            if (px_w < 640) {
+                const float r = std::max(6.0f, std::min(14.0f, float(std::min(raw.w, raw.h)) * 0.052f));
                 for (int y = 0; y < raw.h; ++y) {
                     for (int x = 0; x < raw.w; ++x) {
                         const float dx = std::max(0.0f, std::max(r - (x + 0.5f), (x + 0.5f) - (raw.w - r)));
@@ -334,7 +340,13 @@ void App::boot() {
     if (!cfg.empty()) {
         JVal root;
         if (json_parse(cfg, root)) {
-            theme_mode = root.i("theme", 0);
+            const int ui_ver = root.i("ui_v", 0);
+            theme_mode = (ui_ver >= 4) ? root.i("theme", 1) : 1;
+            ad_filter = root.i("ad_filter", 1) != 0;
+            hide_commentary = root.i("hide_commentary", 1) != 0;
+            auto_online_feeds = root.i("auto_online_feeds", 0) != 0;
+            play_speed = float(root.n("play_speed", 1.0));
+            if (play_speed < 0.5f || play_speed > 3.0f) play_speed = 1.0f;
             player_path = root.s("player");
             source_idx = root.i("source_idx", 0);
             feed_time = static_cast<long long>(root.n("feed_time"));
@@ -378,11 +390,40 @@ void App::boot() {
             sources.push_back(std::move(s));
         }
     }
-    // 清单里混着成人站：源名命中就直接丢掉，别让首页一进来就是这些
+    // 强制剔除成人/色情/博彩脏源（同时查站名与域名）
     sources.erase(std::remove_if(sources.begin(), sources.end(),
-                                 [](const Source& s) { return is_adult_text(s.name); }),
+                                 [](const Source& s) { return is_adult_source(s.name, s.api); }),
                   sources.end());
+    // 若旧配置是自动野生清单抓出来的大杂烩（没有手动源且数量 > 14），自动收敛回 9 个纯净主力源
+    if (!auto_online_feeds && sources.size() > 14) {
+        std::vector<Source> curated;
+        for (const auto& s : sources)
+            if (!s.key.empty() && s.key[0] == 'u') curated.push_back(s);
+        for (const auto& seed : kSeeds) {
+            Source s;
+            s.key = seed.key;
+            s.name = seed.name;
+            s.api = seed.api;
+            curated.push_back(std::move(s));
+        }
+        sources.swap(curated);
+        source_idx = 0;
+    }
     if (source_idx < 0 || source_idx >= int(sources.size())) source_idx = 0;
+    set_ad_filter_enabled(ad_filter);
+    set_hide_commentary(hide_commentary);
+    set_playback_speed(play_speed);
+    // 番剧时间表默认定位到今天（0=周一 .. 6=周日）
+    {
+        const std::time_t now_t = std::time(nullptr);
+        std::tm tmv{};
+#ifdef _WIN32
+        localtime_s(&tmv, &now_t);
+#else
+        localtime_r(&now_t, &tmv);
+#endif
+        anime_day = (tmv.tm_wday == 0) ? 6 : (tmv.tm_wday - 1);
+    }
     // 主清单缺失就补默认，再把内置备用逐条补上（按 URL 去重）
     if (feeds.empty()) {
         for (const char* u : kDefaultFeeds) {
@@ -436,15 +477,45 @@ void App::boot() {
     }
 
     posters.set_waker(waker);
-    posters.set_limit(80);
+    posters.set_limit(140);
+    refresh_detected_player();
     check_sources(false);
-    load_home(true);
-    // 顺手把榜单第一页取回来：切到「榜单」时直接有内容，不用先看一屏骨架
-    load_chart(0, false);
-    // 清单过期（或首次运行）就去拉一次；失败不影响内置源可用
-    if (feed_time == 0 || static_cast<long long>(std::time(nullptr)) - feed_time > kFeedStaleSec) {
+    // 前台目录切换为豆瓣 Rexxar 精选货架 + 16:9 剧照，后台由纯净主力源承接播放
+    for (int i = 0; i < kShelfCount; ++i) load_shelf(i, true);
+    load_anime_calendar(false);
+    // 在线源清单默认关闭；仅当用户显式开启时按 12 小时刷新
+    if (auto_online_feeds &&
+        (feed_time == 0 || static_cast<long long>(std::time(nullptr)) - feed_time > kFeedStaleSec)) {
         refresh_sources_online(true);
     }
+}
+
+void App::refresh_detected_player() {
+    detected_player = detect_player_label(player_path);
+}
+
+void App::reset_curated_sources() {
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        std::vector<Source> next;
+        for (const auto& s : sources)
+            if (!s.key.empty() && s.key[0] == 'u') next.push_back(s);
+        for (const auto& seed : kSeeds) {
+            Source s;
+            s.key = seed.key;
+            s.name = seed.name;
+            s.api = seed.api;
+            next.push_back(std::move(s));
+        }
+        sources.swap(next);
+        source_idx = 0;
+        category = 0;
+        auto_online_feeds = false;
+        save_config();
+        toast_now("已恢复 9 个精选纯净源（PandaTv 同款规则）");
+    }
+    check_sources(true);
+    load_home(true);
 }
 
 std::string App::path(const char* name) const {
@@ -452,7 +523,14 @@ std::string App::path(const char* name) const {
 }
 
 void App::save_config() {
-    std::string text = "{\"theme\":" + std::to_string(theme_mode) + ",\"player\":\"" + jesc(player_path) +
+    char spdbuf[24];
+    std::snprintf(spdbuf, sizeof spdbuf, "%.2f", play_speed);
+    std::string text = "{\"ui_v\":4,\"theme\":" + std::to_string(theme_mode) +
+                       ",\"ad_filter\":" + (ad_filter ? "1" : "0") +
+                       ",\"hide_commentary\":" + (hide_commentary ? "1" : "0") +
+                       ",\"auto_online_feeds\":" + (auto_online_feeds ? "1" : "0") +
+                       ",\"play_speed\":" + std::string(spdbuf) +
+                       ",\"player\":\"" + jesc(player_path) +
                        "\",\"source_idx\":" + std::to_string(source_idx) + ",\"feed_time\":" +
                        std::to_string(feed_time) + ",\"feed_count\":" + std::to_string(feed_count) +
                        ",\"feed_dup\":" + std::to_string(feed_dup) + ",\"feeds\":[";
@@ -518,10 +596,10 @@ void App::back() {
 
 Source* App::current_source() {
     if (sources.empty()) return nullptr;
-    // 清单里混着成人站：源名命中就直接丢掉，别让首页一进来就是这些
     sources.erase(std::remove_if(sources.begin(), sources.end(),
-                                 [](const Source& s) { return is_adult_text(s.name); }),
+                                 [](const Source& s) { return is_adult_source(s.name, s.api); }),
                   sources.end());
+    if (sources.empty()) return nullptr;
     if (source_idx < 0 || source_idx >= int(sources.size())) source_idx = 0;
     return &sources[source_idx];
 }
@@ -637,6 +715,289 @@ void App::load_more() {
     load_home(false);
 }
 
+namespace {
+const char* kShelfCollections[App::kShelfCount] = {
+    "tv_hot",
+    "movie_latest",
+    "tv_animation",
+    "tv_variety_show",
+    "tv_documentary",
+};
+}  // namespace
+
+void App::load_shelf(int idx, bool reset) {
+    if (idx < 0 || idx >= kShelfCount) return;
+    int page = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (shelf_busy[idx] && !reset) return;
+        shelf_busy[idx] = true;
+        page = reset ? 0 : (shelf_page[idx] + 1);
+    }
+    const std::string col = kShelfCollections[idx];
+    constexpr int kCount = 21;
+    std::thread([this, idx, col, page, reset] {
+        std::string err;
+        const ChartPage pg = douban_fetch_collection(col, page * kCount, kCount, err);
+        std::vector<Vod> got;
+        got.reserve(pg.items.size());
+        for (const auto& c : pg.items) {
+            Vod v;
+            v.douban_id = c.douban_id;
+            v.name = c.name;
+            v.sub = c.alias;
+            v.pic = c.pic;
+            v.year = c.year;
+            v.type_name = c.extra;
+            v.src = "douban";
+            v.remarks = c.badge;
+            if (!c.remark.empty()) v.area = c.remark;
+            v.score = c.rate;
+            got.push_back(std::move(v));
+        }
+
+        bool trigger_hero = false;
+        {
+            std::lock_guard<std::recursive_mutex> lk(mu);
+            shelf_busy[idx] = false;
+            if (!got.empty()) {
+                if (reset) shelves[idx].clear();
+                std::unordered_map<std::string, bool> seen;
+                for (const auto& ex : shelves[idx]) seen[ex.name] = true;
+                int added = 0;
+                for (auto& v : got) {
+                    if (seen.count(v.name)) continue;
+                    seen[v.name] = true;
+                    shelves[idx].push_back(std::move(v));
+                    ++added;
+                }
+                shelf_page[idx] = page;
+                shelf_more[idx] = pg.more && (page == 0 || added > 0);
+                // 组装首页 5 帧放映室巨幕（优先热播剧集 3 部 + 近期电影 1 部 + 热门番剧 1 部）
+                if (reset && (idx == 0 || idx == 1 || idx == 2)) {
+                    std::vector<Vod> slides;
+                    auto push_from = [&](int sidx, int limit) {
+                        int n = 0;
+                        for (const auto& it : shelves[sidx]) {
+                            if (n >= limit) break;
+                            bool dup = false;
+                            for (const auto& h : slides)
+                                if (h.name == it.name) dup = true;
+                            if (dup) continue;
+                            Vod copy = it;
+                            // 保留已抓取好的 16:9 剧照，避免二次闪烁
+                            for (const auto& old : hero_slides) {
+                                if (old.douban_id == copy.douban_id && !old.backdrop.empty()) {
+                                    copy.backdrop = old.backdrop;
+                                    break;
+                                }
+                            }
+                            slides.push_back(std::move(copy));
+                            ++n;
+                        }
+                    };
+                    push_from(0, 3);
+                    push_from(1, 1);
+                    push_from(2, 1);
+                    if (slides.size() < 5) push_from(0, 5);
+                    if (!slides.empty()) {
+                        hero_slides.swap(slides);
+                        if (hero_idx >= int(hero_slides.size())) hero_idx = 0;
+                        trigger_hero = true;
+                    }
+                }
+            } else {
+                shelf_more[idx] = false;
+            }
+        }
+        if (trigger_hero) ensure_hero_stills();
+        wake();
+    }).detach();
+}
+
+void App::load_shelf_more(int idx) {
+    load_shelf(idx, false);
+}
+
+void App::ensure_hero_stills() {
+    std::vector<std::string> ids;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        for (const auto& h : hero_slides) {
+            if (!h.douban_id.empty() && h.backdrop.empty()) ids.push_back(h.douban_id);
+        }
+    }
+    for (const std::string& did : ids) {
+        std::thread([this, did] {
+            const std::string still = douban_fetch_still(did);
+            if (still.empty()) return;
+            {
+                std::lock_guard<std::recursive_mutex> lk(mu);
+                for (auto& h : hero_slides)
+                    if (h.douban_id == did) h.backdrop = still;
+                for (int i = 0; i < kShelfCount; ++i)
+                    for (auto& v : shelves[i])
+                        if (v.douban_id == did) v.backdrop = still;
+                if (cur.douban_id == did && cur.backdrop.empty()) cur.backdrop = still;
+            }
+            wake();
+        }).detach();
+    }
+}
+
+void App::open_editorial(const Vod& v, bool auto_play) {
+    if (v.name.empty()) return;
+    std::vector<Source> pool;
+    int gen = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        for (const auto& s : sources) {
+            if (!s.enabled) continue;
+            pool.push_back(s);
+            if (pool.size() >= 9) break;
+        }
+        const Page from = (page == Page::Detail) ? (stack.empty() ? Page::Home : stack.back()) : page;
+        cur = v;
+        cur.routes.clear();
+        cur_route = 0;
+        detail_route = 0;
+        play_note.clear();
+        page = Page::Detail;
+        stack.clear();
+        stack.push_back(from == Page::Detail ? Page::Home : from);
+        detail_loading = true;
+        gen = ++detail_gen_;
+    }
+    wake();
+
+    // 若尚未拿到 16:9 剧照，立刻并行拉取，让详情页顶部呈现影院剧照氛围
+    if (v.backdrop.empty() && !v.douban_id.empty()) {
+        const std::string did = v.douban_id;
+        std::thread([this, did, gen] {
+            const std::string still = douban_fetch_still(did);
+            if (still.empty()) return;
+            {
+                std::lock_guard<std::recursive_mutex> lk(mu);
+                if (gen == detail_gen_ && cur.douban_id == did) cur.backdrop = still;
+                for (int i = 0; i < kShelfCount; ++i)
+                    for (auto& item : shelves[i])
+                        if (item.douban_id == did) item.backdrop = still;
+            }
+            wake();
+        }).detach();
+    }
+
+    if (pool.empty()) {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (gen == detail_gen_) detail_loading = false;
+        toast_now("没有启用的片源");
+        wake();
+        return;
+    }
+
+    std::string short_q = v.name;
+    for (const char* sep : {"：", ":", " ", "（", "("}) {
+        const size_t p = short_q.find(sep);
+        if (p != std::string::npos && p >= 6) {
+            short_q = trim(short_q.substr(0, p));
+            break;
+        }
+    }
+    const std::string want = name_key(v.name);
+    const std::string want_short = name_key(short_q);
+    const std::string want_alias = name_key(v.sub);
+    const std::string want_year = year4(v.year);
+
+    std::thread([this, pool, v, short_q, want, want_short, want_alias, want_year, gen, auto_play] {
+        std::mutex mu2;
+        bool done = false;
+        Vod best;
+        Source best_src;
+        int best_score = -1;
+        std::vector<std::thread> workers;
+        for (const Source& s : pool) {
+            workers.emplace_back([&, s] {
+                {
+                    std::lock_guard<std::mutex> lk(mu2);
+                    if (done) return;
+                }
+                auto scan = [&](const std::string& query) {
+                    VodPage p = api_search(s, query, 1);
+                    if (!p.ok) return;
+                    for (const Vod& item : p.items) {
+                        const std::string k = name_key(item.name);
+                        const bool exact = (k == want) || (!want_alias.empty() && k == want_alias);
+                        const bool partial = (k.find(want) != std::string::npos) ||
+                                             (!want_short.empty() && want_short.size() >= 4 &&
+                                              k.find(want_short) != std::string::npos);
+                        if (!exact && !partial) continue;
+                        if (!exact && item.name.size() > v.name.size() + 14) continue;
+                        int score = exact ? 6 : 2;
+                        const std::string iy = year4(item.year);
+                        if (!want_year.empty() && !iy.empty()) {
+                            if (iy == want_year) score += 4;
+                            else if (std::abs(year_num(iy) - year_num(want_year)) <= 1) score += 1;
+                            else score -= 3;
+                        }
+                        if (s.play_ok > 0) score += 1;
+                        if (!item.pic.empty()) score += 1;
+                        std::lock_guard<std::mutex> lk(mu2);
+                        if (score > best_score) {
+                            best_score = score;
+                            best = item;
+                            best_src = s;
+                            if (score >= 10) done = true;
+                        }
+                    }
+                };
+                scan(v.name);
+                bool need_short = false;
+                {
+                    std::lock_guard<std::mutex> lk(mu2);
+                    need_short = (!done && best_score < 0 && short_q != v.name && !short_q.empty());
+                }
+                if (need_short) scan(short_q);
+            });
+        }
+        for (auto& t : workers) t.join();
+
+        Vod full;
+        bool ok = false;
+        if (best_score >= 0) ok = api_detail(best_src, best.id, full);
+
+        bool should_play = false;
+        {
+            std::lock_guard<std::recursive_mutex> lk(mu);
+            if (gen != detail_gen_) return;
+            detail_loading = false;
+            if (!ok) {
+                play_note = "暂未匹配到可播线路";
+                wake();
+                return;
+            }
+            // 保留豆瓣高清海报、16:9 剧照、评分与规范标题，合并采集站路线/集数/演职员/简介
+            const std::string keep_pic = !cur.pic.empty() ? cur.pic : full.pic;
+            const std::string keep_bg = cur.backdrop;
+            const std::string keep_did = cur.douban_id;
+            const double keep_score = cur.score > 0.05 ? cur.score : full.score;
+            const std::string keep_type = !cur.type_name.empty() ? cur.type_name : full.type_name;
+            const std::string keep_year = !cur.year.empty() ? cur.year : full.year;
+            full.pic = keep_pic;
+            full.backdrop = keep_bg;
+            full.douban_id = keep_did;
+            full.score = keep_score;
+            if (full.type_name.empty()) full.type_name = keep_type;
+            if (full.year.empty()) full.year = keep_year;
+            cur = std::move(full);
+            detail_route = 0;
+            cur_route = 0;
+            should_play = auto_play && !cur.routes.empty();
+        }
+        wake();
+        if (should_play) play(0, 0);
+    }).detach();
+}
+
 void App::search(const std::string& kw) {
     std::unique_lock<std::recursive_mutex> lk(mu);
     keyword = trim(kw);
@@ -740,6 +1101,10 @@ void App::search(const std::string& kw) {
 }
 
 void App::open_detail(const Vod& v) {
+    if (v.src == "douban" || v.src == "bangumi" || v.src == "chart" || v.id.empty()) {
+        open_editorial(v, false);
+        return;
+    }
     std::unique_lock<std::recursive_mutex> lk(mu);
     cur = v;
     cur.routes.clear();
@@ -778,8 +1143,11 @@ void App::open_detail(const Vod& v) {
             }
             const int alt = cur.alt_sources;
             if (full.pic.empty()) full.pic = cur.pic;
+            if (full.backdrop.empty()) full.backdrop = cur.backdrop;
+            if (full.douban_id.empty()) full.douban_id = cur.douban_id;
             if (full.content.empty()) full.content = cur.content;
             if (full.year.empty()) full.year = cur.year;
+            if (full.score <= 0.05 && cur.score > 0.05) full.score = cur.score;
             full.alt_sources = alt;
             cur = std::move(full);
             detail_route = 0;
@@ -822,6 +1190,8 @@ struct PlayResult {
     std::string ep;
     std::string src_key;
     std::string src_name;
+    int ads_removed = 0;
+    double ads_seconds = 0.0;
 };
 
 // m3u8 优先：采集站常把「解析页」放在第一条线路，直接丢给播放器就是黑屏。
@@ -949,6 +1319,8 @@ void App::play(int route, int ep) {
             hit.ep = cached.ep;
             hit.src_key = src;
             hit.src_name = home.name;
+            hit.ads_removed = cached.ads_removed;
+            hit.ads_seconds = cached.ads_seconds;
             done = true;
         }
         std::atomic<int> running{0};
@@ -966,8 +1338,9 @@ void App::play(int route, int ep) {
                 std::lock_guard<std::mutex> lk(m);
                 if (done) return;
             }
-            Stream st = resolve_stream(c.url, std::string(), 9000);
-            jlog("[play] try %s/%s kind=%d -> %s", sname.c_str(), c.route.c_str(), st.kind, st.url.c_str());
+            Stream st = resolve_stream(c.url, std::string(), 9000, key);
+            jlog("[play] try %s/%s kind=%d ads=%d(%.1fs) -> %s", sname.c_str(), c.route.c_str(), st.kind,
+                 st.ads_removed, st.ads_seconds, st.url.c_str());
             if (!st.ok()) return;
             PlayResult r;
             r.ok = true;
@@ -977,6 +1350,8 @@ void App::play(int route, int ep) {
             r.ep = c.ep;
             r.src_key = key;
             r.src_name = sname;
+            r.ads_removed = st.ads_removed;
+            r.ads_seconds = st.ads_seconds;
             finish(r);
         };
 
@@ -1100,9 +1475,13 @@ void App::play(int route, int ep) {
             cp.referer = r.referer;
             cp.route = r.route;
             cp.ep = r.ep;
+            cp.ads_removed = r.ads_removed;
+            cp.ads_seconds = r.ads_seconds;
             cp.ts = static_cast<long long>(std::time(nullptr));
             play_cache[src + "|" + id + "|" + (want_ep.empty() ? r.ep : want_ep)] = cp;
             if (play_cache.size() > 120) play_cache.clear();
+            last_ads_removed = r.ads_removed;
+            last_ads_seconds = r.ads_seconds;
 
             for (auto& s : sources) {
                 if (s.key != r.src_key) continue;
@@ -1135,8 +1514,14 @@ void App::play(int route, int ep) {
             } else {
                 const std::string who =
                     (r.src_key == src) ? std::string() : ("（换到" + r.src_name + "源）");
-                toast_now("已用 " + used + " 播放 · " + r.ep + who);
-                play_note = "正在用 " + used + " 播放 · " + r.route + " · " + r.ep + who;
+                std::string ad_tip;
+                if (r.ads_removed > 0) {
+                    char abuf[64];
+                    std::snprintf(abuf, sizeof abuf, " · 已切除 %d 段贴片(%.0fs)", r.ads_removed, r.ads_seconds);
+                    ad_tip = abuf;
+                }
+                toast_now("已用 " + used + " 播放 · " + r.ep + who + ad_tip);
+                play_note = "正在用 " + used + " 播放 · " + r.route + " · " + r.ep + who + ad_tip;
             }
             status = play_note;
         }
@@ -1316,7 +1701,61 @@ void App::fetch_chart(int tab, int page) {
     }).detach();
 }
 
-void App::find_and_open(const std::string& name, const std::string& year) {
+void App::load_anime_calendar(bool force) {
+    {
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        if (anime_busy) return;
+        const long long now_ts = static_cast<long long>(std::time(nullptr));
+        if (!force && anime_time > 0 && now_ts - anime_time < 1800) {
+            bool any = false;
+            for (int d = 0; d < 7; ++d)
+                if (!anime_days[d].empty()) any = true;
+            if (any) return;
+        }
+        anime_busy = true;
+        anime_note = "正在同步 Bangumi 每日新番放送表…";
+    }
+    wake();
+    std::thread([this] {
+        std::vector<BangumiDay> days;
+        std::string err;
+        const bool ok = bangumi_fetch_calendar(days, err);
+        std::lock_guard<std::recursive_mutex> lk(mu);
+        anime_busy = false;
+        anime_time = static_cast<long long>(std::time(nullptr));
+        if (!ok) {
+            anime_note = "新番放送表获取失败" + (err.empty() ? std::string() : ("：" + err));
+            wake();
+            return;
+        }
+        int total = 0;
+        for (int d = 0; d < 7 && d < int(days.size()); ++d) {
+            anime_days[d].clear();
+            for (const ChartItem& c : days[size_t(d)].items) {
+                Vod v;
+                v.name = c.name;
+                v.sub = c.alias;
+                v.pic = c.pic;
+                v.year = c.year;
+                v.type_name = c.extra;
+                v.src = "bangumi";
+                v.remarks = c.badge;
+                if (c.rate > 0.0) {
+                    char buf[16];
+                    std::snprintf(buf, sizeof buf, "%.1f", c.rate);
+                    v.remarks = buf;
+                    v.score = c.rate;
+                }
+                anime_days[d].push_back(std::move(v));
+                ++total;
+            }
+        }
+        anime_note = "Bangumi 本季连载 · 共 " + std::to_string(total) + " 部新番（点任意番剧自动跨源搜播）";
+        wake();
+    }).detach();
+}
+
+void App::find_and_open(const std::string& name, const std::string& year, const std::string& alias) {
     if (name.empty() || finding) return;
     std::vector<Source> pool;
     {
@@ -1324,7 +1763,7 @@ void App::find_and_open(const std::string& name, const std::string& year) {
         for (const auto& s : sources) {
             if (!s.enabled) continue;
             pool.push_back(s);
-            if (pool.size() >= 8) break;
+            if (pool.size() >= 9) break;
         }
         if (pool.empty()) {
             toast_now("没有启用任何源");
@@ -1337,10 +1776,20 @@ void App::find_and_open(const std::string& name, const std::string& year) {
     }
     wake();
 
+    // 番剧常见带副标题（如「葬送的芙莉莲 第二季」或「xxx：xxx」），构造主关键词以便跨源命中
+    std::string short_q = name;
+    for (const char* sep : {"：", ":", " ", "（", "("}) {
+        const size_t p = short_q.find(sep);
+        if (p != std::string::npos && p >= 6) {
+            short_q = trim(short_q.substr(0, p));
+            break;
+        }
+    }
     const std::string want = name_key(name);
+    const std::string want_short = name_key(short_q);
+    const std::string want_alias = name_key(alias);
     const std::string want_year = year;
-    std::thread([this, pool, name, want, want_year] {
-        // 并发查，第一个片名对得上的就用；同年份优先
+    std::thread([this, pool, name, short_q, want, want_short, want_alias, want_year] {
         std::mutex mu2;
         bool done = false;
         Vod best;
@@ -1352,22 +1801,35 @@ void App::find_and_open(const std::string& name, const std::string& year) {
                     std::lock_guard<std::mutex> lk(mu2);
                     if (done) return;
                 }
-                VodPage p = api_search(s, name, 1);
-                if (!p.ok) return;
-                for (const Vod& v : p.items) {
-                    const std::string k = name_key(v.name);
-                    if (k != want && k.find(want) == std::string::npos) continue;
-                    if (k != want && v.name.size() > name.size() + 8) continue;
-                    int score = (k == want) ? 4 : 2;
-                    if (!want_year.empty() && v.year == want_year) score += 3;
-                    if (!v.pic.empty()) score += 1;
-                    std::lock_guard<std::mutex> lk(mu2);
-                    if (score > best_score) {
-                        best_score = score;
-                        best = v;
-                        if (score >= 7) done = true;
+                auto scan = [&](const std::string& query) {
+                    VodPage p = api_search(s, query, 1);
+                    if (!p.ok) return;
+                    for (const Vod& v : p.items) {
+                        const std::string k = name_key(v.name);
+                        const bool exact = (k == want) || (!want_alias.empty() && k == want_alias);
+                        const bool partial = (k.find(want) != std::string::npos) ||
+                                             (!want_short.empty() && want_short.size() >= 4 &&
+                                              k.find(want_short) != std::string::npos);
+                        if (!exact && !partial) continue;
+                        if (!exact && v.name.size() > name.size() + 14) continue;
+                        int score = exact ? 5 : 2;
+                        if (!want_year.empty() && v.year == want_year) score += 3;
+                        if (!v.pic.empty()) score += 1;
+                        std::lock_guard<std::mutex> lk(mu2);
+                        if (score > best_score) {
+                            best_score = score;
+                            best = v;
+                            if (score >= 8) done = true;
+                        }
                     }
+                };
+                scan(name);
+                bool need_short = false;
+                {
+                    std::lock_guard<std::mutex> lk(mu2);
+                    need_short = (!done && best_score < 0 && short_q != name && !short_q.empty());
                 }
+                if (need_short) scan(short_q);
             });
         }
         for (auto& t : workers) t.join();
@@ -1376,12 +1838,11 @@ void App::find_and_open(const std::string& name, const std::string& year) {
         finding = false;
         finding_name.clear();
         if (best_score < 0) {
-            // 找不到就别把人晾在原地：切到搜索页，结果留着让用户自己挑
             status = "各源都没搜到《" + name + "》";
             toast_now("没找到，已切到搜索页，可以手动挑");
-            keyword = name;
+            keyword = short_q.empty() ? name : short_q;
             go(Page::Search);
-            search(name);
+            search(keyword);
             wake();
             return;
         }
@@ -1473,7 +1934,7 @@ void App::refresh_sources_online(bool force) {
             Source s;
             s.key = "f:" + host_of(e.api);   // 按主机取 key：清单重排也不会丢收藏
             s.name = e.name.empty() ? host_of(e.api) : e.name;
-            if (is_adult_text(s.name)) continue;
+            if (is_adult_source(s.name, e.api)) continue;
             s.api = e.api;
             const auto it = enabled_by_key.find(s.key);
             s.enabled = (it == enabled_by_key.end()) ? true : it->second;

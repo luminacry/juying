@@ -1,6 +1,8 @@
 ﻿#include "api.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <map>
 #include <string>
 #include <vector>
@@ -64,37 +66,81 @@ void parse_routes(const std::string& from, const std::string& url_field, Vod& v)
     }
 }
 
-// 采集站的“全部”里混着大量伦理/福利片，首页一打开就是灾难。
-// 分类名、片名都过一遍，命中就不进列表。
+std::atomic<bool> g_hide_commentary{true};
+
+// 采集站的“全部”与野生源清单里混着大量伦理/福利/色情/博彩引流内容。
+// 参考 PandaTv src/main/adult.ts 并扩展繁简体、脏站名与小广告引流词。
 bool is_adult(const std::string& text) {
-    static const char* kWords[] = {"伦理", "福利", "写真", "里番", "成人", "情色", "自拍",
-                                   "偷拍", "三级", "无码", "有码", "麻豆", "果冻传媒",
-                                   "主播", "私房", "色欲", "淫", "裸", "黄色", "黄仓库",
-                                   "老色", "撸", "约啪", "探花"};
+    if (text.empty()) return false;
+    static const char* kWords[] = {
+        // 成人货架与繁简变体（对齐 PandaTv adult.ts）
+        "伦理", "倫理", "三级", "三級", "情色", "色情", "成人", "福利", "写真", "寫真",
+        "里番", "裏番", "肉番", "无码", "無碼", "有码", "有碼", "擦边", "擦邊",
+        // 脏站 / 色情厂牌 / 诱导词
+        "自拍", "偷拍", "麻豆", "果冻传媒", "果凍傳媒", "糖心", "星空传媒", "天美传媒",
+        "蜜桃传媒", "主播", "私房", "色欲", "淫", "裸", "黄色", "黃色", "黄仓库",
+        "老色", "玉兔", "辣椒", "奶香", "森林资源", "细胞网", "黄播", "色播", "草榴",
+        "撸", "約啪", "约啪", "约炮", "探花", "裸聊", "同城约", "嫩模", "少妇", "丝袜",
+        "欧美色", "日韩色", "国产自拍", "中文字幕av", "porn", "hentai", "jav", "xxx",
+        // 博彩/黄色小广告垃圾引流
+        "新葡京", "澳门葡京", "澳门威尼斯", "威尼斯人", "太阳城", "博彩", "荷官", "网赌"
+    };
     std::string low = text;
     for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
     for (const char* w : kWords)
         if (low.find(w) != std::string::npos) return true;
+    // 独立单词边界的 "av"（避免误杀 avatar / wave / marvel / brave）
+    for (size_t pos = 0; (pos = low.find("av", pos)) != std::string::npos; pos += 2) {
+        const bool left_ok = (pos == 0) || !std::isalpha(static_cast<unsigned char>(low[pos - 1]));
+        const bool right_ok = (pos + 2 >= low.size()) || !std::isalpha(static_cast<unsigned char>(low[pos + 2]));
+        if (left_ok && right_ok) return true;
+    }
+    return false;
+}
+
+bool is_noise_entry(const std::string& name, const std::string& type_name, const std::string& remarks) {
+    if (!g_hide_commentary.load()) return false;
+    static const char* kNoise[] = {"电影解说", "電影解說", "解说", "预告片", "預告片", "花絮", "抢先版"};
+    for (const char* w : kNoise) {
+        if (type_name.find(w) != std::string::npos || name.find(w) != std::string::npos ||
+            remarks.find(w) != std::string::npos)
+            return true;
+    }
     return false;
 }
 
 int classify(const std::string& name) {
-    if (name.find("伦理") != std::string::npos || name.find("福利") != std::string::npos ||
-        name.find("写真") != std::string::npos || name.find("里番") != std::string::npos ||
-        name.find("成人") != std::string::npos)
-        return -1;
-    if (name.find("解说") != std::string::npos) return -1;
-    if (name.find("综艺") != std::string::npos) return 3;
+    if (is_adult(name)) return -1;
+    if (name.find("解说") != std::string::npos || name.find("解說") != std::string::npos) return -1;
+    if (name.find("综艺") != std::string::npos || name.find("綜藝") != std::string::npos) return 3;
     if (name.find("动漫") != std::string::npos || name.find("动画") != std::string::npos) return 4;
     if (name.find("短剧") != std::string::npos) return 2;
-    if (name.find("剧") != std::string::npos) return 2;
-    if (name.find("电影") != std::string::npos) return 1;
+    if (name.find("剧") != std::string::npos || name.find("劇") != std::string::npos) return 2;
+    if (name.find("电影") != std::string::npos || name.find("電影") != std::string::npos) return 1;
     return -1;
 }
 
 }  // namespace
 
 bool is_adult_text(const std::string& text) { return is_adult(text); }
+bool is_adult_source(const std::string& name, const std::string& api_url) {
+    if (is_adult(name) || is_adult(api_url)) return true;
+    static const char* kBadHosts[] = {
+        "laose", "yutu", "lajiao", "naixiang", "senlin", "xibao", "huangcang",
+        "sebo", "madou", "avzy", "ckzy", "fhzy", "ddzy", "lbzy"
+    };
+    std::string low = api_url;
+    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* h : kBadHosts)
+        if (low.find(h) != std::string::npos) return true;
+    return false;
+}
+
+void set_hide_commentary(bool on) { g_hide_commentary.store(on); }
+bool hide_commentary() { return g_hide_commentary.load(); }
+bool is_noise_vod(const std::string& name, const std::string& type_name, const std::string& remarks) {
+    return is_noise_entry(name, type_name, remarks);
+}
 
 int Vod::ep_count() const {
     int n = 0;
@@ -146,7 +192,8 @@ VodPage api_list(const Source& s, int category, int page) {
     for (const JVal& item : list->arr) {
         Vod v = parse_vod(item, s.key);
         if (v.id.empty()) continue;
-        if (is_adult(v.type_name) || is_adult(v.name)) continue;
+        if (is_adult(v.type_name) || is_adult(v.name) || is_adult(v.remarks)) continue;
+        if (is_noise_entry(v.name, v.type_name, v.remarks)) continue;
         out.items.push_back(std::move(v));
     }
     out.total = root.i("total");
@@ -179,7 +226,8 @@ VodPage api_search(const Source& s, const std::string& keyword, int page) {
     for (const JVal& item : list->arr) {
         Vod v = parse_vod(item, s.key);
         if (v.id.empty()) continue;
-        if (is_adult(v.type_name) || is_adult(v.name)) continue;
+        if (is_adult(v.type_name) || is_adult(v.name) || is_adult(v.remarks)) continue;
+        if (is_noise_entry(v.name, v.type_name, v.remarks)) continue;
         out.items.push_back(std::move(v));
     }
     out.total = root.i("total");

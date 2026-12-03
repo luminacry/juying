@@ -19,8 +19,10 @@ struct Route {
 struct Vod {
     std::string src;
     std::string id;
+    std::string douban_id;  // 豆瓣条目 ID（用于拉取 16:9 横版高清剧照）
     std::string name;
     std::string pic;
+    std::string backdrop;   // 16:9 剧照 URL（Hero 与详情页背景优先使用）
     std::string remarks;
     std::string year;
     std::string area;
@@ -76,9 +78,15 @@ struct VodPage {
 std::string api_base(std::string api);
 std::string build_url(const std::string& api, const std::vector<std::pair<std::string, std::string>>& params);
 
-// 明显不该出现在聚合播放器里的内容（伦理/福利/写真一类）。
-// 片名、分类名、源站名都过一遍这个判定。
+// 明显不该出现在聚合播放器里的内容（伦理/福利/写真/脏站/博彩引流）。
+// 片名、分类名、源站名、域名都过一遍这个判定。
 bool is_adult_text(const std::string& text);
+bool is_adult_source(const std::string& name, const std::string& api_url);
+
+// 可选隐藏「电影解说 / 预告片」噪音条目
+void set_hide_commentary(bool on);
+bool hide_commentary();
+bool is_noise_vod(const std::string& name, const std::string& type_name, const std::string& remarks);
 
 VodPage api_list(const Source& s, int category, int page);
 VodPage api_search(const Source& s, const std::string& keyword, int page);

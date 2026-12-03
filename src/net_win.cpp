@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -340,7 +341,6 @@ std::string launch_player(const std::string& url, const std::string& custom_play
 
     std::wstring exe;
     std::wstring label;
-    bool flag = false;
     if (!custom_player.empty()) {
         const std::string hit = file_exists(widen(custom_player));
         if (!hit.empty()) {
@@ -353,23 +353,28 @@ std::string launch_player(const std::string& url, const std::string& custom_play
             if (!file_exists(c.path).empty()) {
                 exe = c.path;
                 label = c.label;
-                flag = c.needs_flag;
                 break;
             }
         }
     }
     if (exe.empty()) return std::string();
 
-    // 很多 CDN 靠 Referer 防盗链：能把来源页带上就带上
+    // 很多 CDN 靠 Referer 防盗链：能把来源页带上就带上；若用户设了倍速一并传入（VLC / mpv）
     std::wstring args;
     const std::wstring wref = widen(referer);
+    const float spd = playback_speed();
+    const bool custom_spd = (spd < 0.99f || spd > 1.01f);
+    wchar_t spdbuf[32] = {};
+    if (custom_spd) std::swprintf(spdbuf, 32, L"%.2f", spd);
     const bool is_vlc = label == L"VLC";
     const bool is_mpv = label == L"mpv";
     if (is_vlc) {
         args += L"--no-video-title-show ";
+        if (custom_spd) args += std::wstring(L"--rate=") + spdbuf + L" ";
         if (!wref.empty()) args += L"--http-referrer=\"" + wref + L"\" ";
-    } else if (is_mpv && !wref.empty()) {
-        args += L"--referrer=\"" + wref + L"\" ";
+    } else if (is_mpv) {
+        if (custom_spd) args += std::wstring(L"--speed=") + spdbuf + L" ";
+        if (!wref.empty()) args += L"--referrer=\"" + wref + L"\" ";
     }
     args += L"\"" + widen(url) + L"\"";
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
@@ -431,6 +436,186 @@ bool set_clipboard(const std::string& text) {
     }
     CloseClipboard();
     return true;
+}
+
+namespace {
+
+HWND g_frameless_hwnd = nullptr;
+WNDPROC g_orig_wndproc = nullptr;
+float g_drag_bar_h = 64.0f;
+float g_drag_dpi = 1.0f;
+std::vector<DragExcludeRect> g_drag_excludes;
+
+BOOL CALLBACK find_aino_hwnd(HWND h, LPARAM lp) {
+    wchar_t cls[64] = {};
+    if (GetClassNameW(h, cls, 64) > 0 && std::wcscmp(cls, L"AinoWindowClass") == 0) {
+        *reinterpret_cast<HWND*>(lp) = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+LRESULT CALLBACK frameless_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_NCCALCSIZE && w == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(l);
+        if (IsZoomed(h)) {
+            const int pad = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            params->rgrc[0].left += pad;
+            params->rgrc[0].top += pad;
+            params->rgrc[0].right -= pad;
+            params->rgrc[0].bottom -= pad;
+        }
+        return 0;
+    }
+    if (m == WM_NCHITTEST) {
+        POINT pt{int(short(LOWORD(l))), int(short(HIWORD(l)))};
+        RECT wr{};
+        GetWindowRect(h, &wr);
+        const float dpi = g_drag_dpi > 0.25f ? g_drag_dpi : 1.0f;
+        const int border = int(std::round(6.0f * dpi));
+        if (!IsZoomed(h)) {
+            const bool left = pt.x < wr.left + border;
+            const bool right = pt.x >= wr.right - border;
+            const bool top = pt.y < wr.top + border;
+            const bool bottom = pt.y >= wr.bottom - border;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
+        POINT cl = pt;
+        ScreenToClient(h, &cl);
+        const float lx = float(cl.x) / dpi;
+        const float ly = float(cl.y) / dpi;
+        if (ly >= 0.0f && ly < g_drag_bar_h) {
+            bool hit_control = false;
+            for (const auto& r : g_drag_excludes) {
+                if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) {
+                    hit_control = true;
+                    break;
+                }
+            }
+            if (!hit_control) return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
+    if (m == WM_NCDESTROY) {
+        WNDPROC orig = g_orig_wndproc;
+        if (orig) SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
+        g_frameless_hwnd = nullptr;
+        g_orig_wndproc = nullptr;
+        return orig ? CallWindowProcW(orig, h, m, w, l) : DefWindowProcW(h, m, w, l);
+    }
+    return g_orig_wndproc ? CallWindowProcW(g_orig_wndproc, h, m, w, l) : DefWindowProcW(h, m, w, l);
+}
+
+int CALLBACK font_exists_cb(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) {
+    *reinterpret_cast<bool*>(lp) = true;
+    return 0;
+}
+
+bool has_font_family(const wchar_t* name) {
+    HDC dc = GetDC(nullptr);
+    if (!dc) return false;
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    std::wcsncpy(lf.lfFaceName, name, LF_FACESIZE - 1);
+    bool found = false;
+    EnumFontFamiliesExW(dc, &lf, font_exists_cb, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, dc);
+    return found;
+}
+
+}  // namespace
+
+bool window_enable_frameless() {
+    if (g_frameless_hwnd && IsWindow(g_frameless_hwnd)) return true;
+    HWND hwnd = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), find_aino_hwnd, reinterpret_cast<LPARAM>(&hwnd));
+    if (!hwnd) return false;
+
+    g_frameless_hwnd = hwnd;
+    g_orig_wndproc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(frameless_wndproc)));
+
+    // 保留 Win11 原生阴影与圆角，同时消除白边
+    const MARGINS margins = {0, 0, 0, 1};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    const DWORD dark = 1;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    const DWORD corner_round = 2;  // DWMWCP_ROUND
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner_round, sizeof(corner_round));
+
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return true;
+}
+
+bool window_is_frameless() {
+    return g_frameless_hwnd != nullptr && IsWindow(g_frameless_hwnd);
+}
+
+void window_set_drag_region(float bar_h, float dpi_scale, const std::vector<DragExcludeRect>& excludes) {
+    g_drag_bar_h = bar_h;
+    g_drag_dpi = dpi_scale > 0.25f ? dpi_scale : 1.0f;
+    g_drag_excludes = excludes;
+}
+
+void window_minimize() {
+    if (g_frameless_hwnd) ShowWindow(g_frameless_hwnd, SW_MINIMIZE);
+}
+
+void window_toggle_maximize() {
+    if (!g_frameless_hwnd) return;
+    ShowWindow(g_frameless_hwnd, IsZoomed(g_frameless_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+}
+
+bool window_is_maximized() {
+    return g_frameless_hwnd && IsZoomed(g_frameless_hwnd);
+}
+
+void window_close_native() {
+    if (g_frameless_hwnd) PostMessageW(g_frameless_hwnd, WM_CLOSE, 0, 0);
+}
+
+std::string pick_ui_font(bool serif) {
+    if (serif) {
+        static const wchar_t* kSerif[] = {L"Noto Serif SC", L"STSong", L"Songti SC", L"SimSun", L"FangSong"};
+        for (const wchar_t* f : kSerif)
+            if (has_font_family(f)) return narrow(f);
+        return std::string();
+    }
+    static const wchar_t* kSans[] = {L"Noto Sans SC", L"Microsoft YaHei UI", L"Segoe UI Variable Text", L"Segoe UI"};
+    for (const wchar_t* f : kSans)
+        if (has_font_family(f)) return narrow(f);
+    return std::string();
+}
+
+std::string detect_player_label(const std::string& custom_player) {
+    if (!custom_player.empty() && !file_exists(widen(custom_player)).empty()) {
+        std::string low = custom_player;
+        for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("potplayer") != std::string::npos) return "PotPlayer";
+        if (low.find("vlc") != std::string::npos) return "VLC";
+        if (low.find("mpv") != std::string::npos) return "mpv";
+        return "外部播放器";
+    }
+    struct Cand { const wchar_t* path; const char* label; };
+    static const Cand kCands[] = {
+        {L"C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe", "PotPlayer"},
+        {L"C:\\Program Files (x86)\\DAUM\\PotPlayer\\PotPlayerMini.exe", "PotPlayer"},
+        {L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", "VLC"},
+        {L"C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe", "VLC"},
+        {L"C:\\Program Files\\mpv\\mpv.exe", "mpv"},
+        {L"C:\\Program Files\\mpv.net\\mpvnet.exe", "mpv.net"},
+    };
+    for (const auto& c : kCands)
+        if (!file_exists(c.path).empty()) return c.label;
+    return std::string();
 }
 
 }  // namespace jy

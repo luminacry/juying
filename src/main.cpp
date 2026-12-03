@@ -49,14 +49,16 @@ AINO_ANDROID_MAIN(juying_android_main)
 
 int main(int, char**) {
     aino::WindowConfig cfg;
-    cfg.width = 1240;
-    cfg.height = 820;
+    cfg.width = 1280;
+    cfg.height = 800;
     cfg.min_width = 360;
     cfg.min_height = 560;
-    cfg.title = "聚影 · 影视聚合";
+    cfg.title = "聚影";
     cfg.center = true;
     cfg.high_dpi = true;
     cfg.resizable = true;
+    cfg.font_family = jy::pick_ui_font(false);
+    cfg.font_family_mono = jy::pick_ui_font(true);
     // JUYING_SIZE=390x780 在桌面上按手机比例预览同一套窄屏布局
     if (const char* size = std::getenv("JUYING_SIZE")) {
         int w = 0, h = 0;
@@ -67,6 +69,7 @@ int main(int, char**) {
     }
     aino::Window win(cfg);
     if (!win.ok()) return 1;
+    jy::window_enable_frameless();
     run_window(win);
     return 0;
 }

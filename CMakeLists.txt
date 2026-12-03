@@ -34,7 +34,7 @@ if(MSVC)
     # WIN32 子系统默认要 WinMain；这里仍用标准 main()，显式指定入口
     target_link_options(juying PRIVATE /ENTRY:mainCRTStartup)
     target_link_libraries(juying PRIVATE
-        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid
+        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi
     )
 else()
     find_package(PkgConfig REQUIRED)
@@ -72,5 +72,5 @@ target_include_directories(jyprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_C
 if(MSVC)
     target_compile_options(jyprobe PRIVATE /utf-8 /EHsc /W3)
 endif()
-target_link_libraries(jyprobe PRIVATE ole32 oleaut32 windowscodecs winhttp shell32)
+target_link_libraries(jyprobe PRIVATE user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 dwmapi)
 endif()
