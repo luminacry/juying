@@ -54,10 +54,11 @@ def main() -> int:
         tmpdir = Path(tmp)
         rc_file = tmpdir / "setup.rc"
         # 资源：1 图标 / 2 程序本体
+        # rc 把反斜杠当转义（D://a//juying 里的 \j 会被吃掉），统一写正斜杠
         rc_file.write_text(
             f'#pragma code_page(65001)\n'
-            f'1 ICON "{icon}"\n'
-            f'2 RCDATA "{exe}"\n',
+            f'1 ICON "{icon.as_posix()}"\n'
+            f'2 RCDATA "{exe.as_posix()}"\n',
             encoding="utf-8-sig",
         )
         res = tmpdir / "setup.res"
