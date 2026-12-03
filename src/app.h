@@ -12,10 +12,11 @@
 
 #include "aino.hpp"
 #include "api.h"
+#include "douban.h"
 
 namespace jy {
 
-enum class Page { Home = 0, Search = 1, Detail = 2, Library = 3, Settings = 4, Charts = 5 };
+enum class Page { Home = 0, Search = 1, Detail = 2, Library = 3, Settings = 4, Charts = 5, Anime = 6 };
 
 struct Fav {
     std::string name;
@@ -86,25 +87,50 @@ public:
     // ---- 界面 ----
     Page page = Page::Home;
     std::vector<Page> stack;
+    int channel = 0;              // 0=首页 1=剧集 2=电影 3=动漫 4=综艺 5=纪录片
+    int hero_idx = 0;             // 首页巨幕当前帧 (0..4)
     int source_idx = 0;
     int category = 0;
     int list_page = 1;
     int list_pages = 1;
     int cur_route = 0;
     int detail_route = 0;
-    int theme_mode = 0;  // 0 浅 1 深
+    int theme_mode = 1;           // 0 浅 1 深（默认聚影暗夜放映室深色）
+    bool ad_filter = true;        // M3U8 五重证据切片去广告
+    bool hide_commentary = true;  // 隐藏「电影解说 / 预告片」
+    bool auto_online_feeds = false;  // 默认关闭野生在线清单，仅用精选纯净源
+    float play_speed = 1.0f;      // 默认倍速（1.0 / 1.25 / 1.5 / 2.0）
+    int last_ads_removed = 0;     // 最近一次播放切除的广告分片数
+    double last_ads_seconds = 0.0;
+    std::string detected_player;  // 静默探测到的外部播放器名（PotPlayer / VLC / mpv）
     std::string keyword;
     std::string search_active_;
 
-    // ---- 榜单（豆瓣数据）----
-    std::vector<Vod> charts[3];      // 0 热播推荐 / 1 院线热播 / 2 豆瓣高分
-    bool chart_busy[3] = {false, false, false};
-    long long chart_time[3] = {0, 0, 0};
-    std::string chart_note[3];
-    int chart_page[3] = {0, 0, 0};         // 已加载到第几页（0 起）
-    bool chart_more[3] = {false, false, false};  // 还能不能往下刷
+    // ---- 豆瓣精选目录（前台目录与后台 9 个纯净播放源彻底解耦）----
+    static constexpr int kShelfCount = 5;  // 0=tv_hot 1=movie_latest 2=tv_animation 3=tv_variety_show 4=tv_documentary
+    std::vector<Vod> shelves[kShelfCount];
+    bool shelf_busy[kShelfCount] = {false, false, false, false, false};
+    bool shelf_more[kShelfCount] = {false, false, false, false, false};
+    int shelf_page[kShelfCount] = {0, 0, 0, 0, 0};
+    std::vector<Vod> hero_slides;
+    bool hero_stills_started = false;
+
+    // ---- 榜单（豆瓣数据：热播推荐 / 院线热播 / 豆瓣高分 / 热门动漫）----
+    std::vector<Vod> charts[kChartTabs];
+    bool chart_busy[kChartTabs] = {false, false, false, false};
+    long long chart_time[kChartTabs] = {0, 0, 0, 0};
+    std::string chart_note[kChartTabs];
+    int chart_page[kChartTabs] = {0, 0, 0, 0};
+    bool chart_more[kChartTabs] = {false, false, false, false};
     int chart_tab = 0;
-    bool finding = false;            // 正在跨源找榜单里点中的片
+
+    // ---- 番剧时间表（Bangumi.tv 每日新番放送，参考 Kazumi）----
+    std::vector<Vod> anime_days[7];
+    int anime_day = 0;            // 0=周一 .. 6=周日（启动时自动对齐今天）
+    bool anime_busy = false;
+    long long anime_time = 0;
+    std::string anime_note;
+    bool finding = false;            // 正在跨源找榜单/新番里点中的片
     std::string finding_name;
     // 源订阅：同时拉多份在线清单再合并，任何一份挂掉都不影响其它。
     // feeds[0] 是用户可改的主清单，其余是内置备用。
@@ -146,6 +172,8 @@ public:
         std::string referer;
         std::string route;
         std::string ep;
+        int ads_removed = 0;
+        double ads_seconds = 0.0;
         long long ts = 0;
     };
     std::unordered_map<std::string, CachedPlay> play_cache;
@@ -163,8 +191,15 @@ public:
 
     void load_home(bool reset);
     void load_more();
+    void load_shelf(int idx, bool reset);
+    void load_shelf_more(int idx);
+    void ensure_hero_stills();
     void search(const std::string& kw);
     void open_detail(const Vod& v);
+    // 从豆瓣精选/新番卡片进入详情：立刻展示真海报与 16:9 剧照，同时后台 9 源并发匹配集数与路线；
+    // auto_play=true 时拿到首条线路立刻拉起播放器。
+    void open_editorial(const Vod& v, bool auto_play = false);
+    void refresh_detected_player();
     void play(int route, int ep);
     void play_url_direct(const std::string& url, const std::string& label);
     void toggle_fav(const Vod& v);
@@ -174,10 +209,15 @@ public:
     void check_sources(bool all);
     void load_chart(int tab, bool force);
     void load_chart_more(int tab);
-    // 榜单条目只有片名，没有采集站 id：到启用的源里按名字找一条，找到就打开详情。
-    void find_and_open(const std::string& name, const std::string& year);
+    // 拉取 Bangumi 每日新番放送表（参考 Kazumi）
+    void load_anime_calendar(bool force);
+    // 榜单/新番条目只有片名，没有采集站 id：到启用的源里按名字找一条，找到就打开详情。
+    void find_and_open(const std::string& name, const std::string& year,
+                       const std::string& alias = std::string());
     // 拉所有在线清单并合并；force=false 时只在缓存过期（12 小时）才拉。
     void refresh_sources_online(bool force);
+    // 重置为参考 PandaTv 实测的 9 个纯净主力源（保留手动添加的 u* 源）
+    void reset_curated_sources();
     void toast_now(const std::string& text);
     // 查 GitHub 上最新 release：有新版本就让调用方打开发布页
     void check_update();

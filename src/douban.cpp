@@ -7,6 +7,7 @@
 // 所以对上层统一成「第 N 页 + 还有没有下一页」。
 #include "douban.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -140,12 +141,13 @@ ChartPage rexxar(const std::string& collection, int start, int count, std::strin
     }
     for (const JVal& it : items->list()) {
         ChartItem c;
+        c.douban_id = trim(it.s("id"));
         c.name = trim(it.s("title"));
         if (c.name.empty()) continue;
         const JVal* pic = it.find("pic");
         if (pic) {
-            c.pic = pic->s("normal");
-            if (c.pic.empty()) c.pic = pic->s("large");
+            c.pic = pic->s("large");
+            if (c.pic.empty()) c.pic = pic->s("normal");
         }
         const JVal* rating = it.find("rating");
         if (rating) c.rate = rating->n("value");
@@ -153,14 +155,19 @@ ChartPage rexxar(const std::string& collection, int start, int count, std::strin
         const std::string sub = it.s("card_subtitle");
         if (c.year.empty()) c.year = year_of(sub);
         c.remark = trim(it.s("episodes_info"));
-        c.badge = it.s("type") == "tv" ? "剧集" : "电影";
+        const std::string tp = it.s("type");
+        if (collection == "tv_animation") c.badge = "动漫";
+        else if (collection == "tv_variety_show") c.badge = "综艺";
+        else if (collection == "tv_documentary") c.badge = "纪录片";
+        else if (tp == "movie" || collection == "movie_latest") c.badge = "电影";
+        else c.badge = "剧集";
         // card_subtitle = "2026 / 中国大陆 / 剧情 古装 / 张黎 / 成毅 林更新"
         std::vector<std::string> parts;
         for (const std::string& p : split(sub, "/")) {
             const std::string t = trim(p);
             if (!t.empty()) parts.push_back(t);
         }
-        // 卡片第二行只放「地区 · 类型」，导演/主演留给详情页 —— 一行装不下
+        // 卡片第二行只放「地区 · 类型」，干净克制
         std::string extra;
         for (size_t i = 1; i < parts.size() && i < 3; ++i)
             extra += (extra.empty() ? "" : " · ") + parts[i];
@@ -226,12 +233,14 @@ const char* chart_title(int tab) {
     switch (tab) {
         case 0: return "热播推荐";
         case 1: return "院线热播";
-        default: return "豆瓣高分";
+        case 2: return "豆瓣高分";
+        default: return "热门动漫";
     }
 }
 
 int chart_page_size(int tab) {
     if (tab == 1) return 0;   // 单页
+    if (tab == 3) return 16;  // 动漫榜
     return tab == 2 ? 20 : 12;
 }
 
@@ -241,7 +250,6 @@ ChartPage chart_fetch_page(int tab, int page, std::string& err) {
 
     if (tab == 0) {
         // 新剧热播优先：先接「实时热门剧集」，再接 Netflix 电影。
-        // 剧集总量 200+，够一直往下刷；电影用来补后面几页。
         const int per = chart_page_size(0);
         ChartPage pg;
         std::string e1, e2;
@@ -262,11 +270,133 @@ ChartPage chart_fetch_page(int tab, int page, std::string& err) {
 
     if (tab == 1) return nowplaying(err);
 
+    if (tab == 3) {
+        // 热门动漫（参考 Kazumi 番剧目录）：优先拉豆瓣热门动画，再辅以日本动画高分
+        const int per = chart_page_size(3);
+        ChartPage pg;
+        std::string e1, e2;
+        ChartPage an = rexxar("tv_animation", page * per, per, e1);
+        if (an.items.empty()) {
+            an = search_subjects("tv", "日本动画", "recommend", page * per, per, e2);
+        }
+        for (auto& c : an.items) {
+            c.badge = c.remark.empty() ? std::string("番剧") : ("番剧 · " + c.remark);
+            pg.items.push_back(std::move(c));
+        }
+        pg.more = an.more;
+        if (pg.items.empty()) err = e1.empty() ? e2 : e1;
+        return pg;
+    }
+
     // 豆瓣高分：这个 tag 只有电影有数据（剧集侧返回空），直接整页电影，按评分排
     const int per = chart_page_size(2);
     ChartPage pg = search_subjects("movie", "豆瓣高分", "rank", page * per, per, err);
     for (auto& c : pg.items) c.badge = "电影";
     return pg;
+}
+
+ChartPage douban_fetch_collection(const std::string& collection, int start, int count, std::string& err) {
+    err.clear();
+    return rexxar(collection, start, count, err);
+}
+
+std::string douban_fetch_still(const std::string& douban_id) {
+    if (douban_id.empty()) return std::string();
+    const std::string url =
+        "https://m.douban.com/rexxar/api/v2/movie/" + douban_id + "/photos?count=12";
+    const Resp r = http_get_text(url, 12000, kMobileReferer);
+    if (!r.ok()) return std::string();
+    JVal root;
+    if (!json_parse(r.body, root)) return std::string();
+    const JVal* photos = root.find("photos");
+    if (!photos || !photos->is_arr()) return std::string();
+
+    constexpr double kTarget = 16.0 / 9.0;
+    std::string best_url;
+    double best_score = 1e9;
+    for (const JVal& ph : photos->list()) {
+        const JVal* img = ph.find("image");
+        if (!img) continue;
+        const JVal* large = img->find("large");
+        const JVal* normal = img->find("normal");
+        const JVal* pick = (large && !large->s("url").empty()) ? large : normal;
+        if (!pick) continue;
+        const int w = pick->i("width", 0);
+        const int h = pick->i("height", 0);
+        if (w < 600 || h <= 0 || w <= h) continue;
+        const double ratio = double(w) / double(h);
+        if (ratio < 1.35 || ratio > 2.55) continue;
+        const double diff = std::fabs(ratio - kTarget);
+        // 偏向宽屏高分辨率剧照
+        const double score = diff - (w >= 1200 ? 0.08 : 0.0);
+        if (score < best_score) {
+            best_score = score;
+            best_url = pick->s("url");
+        }
+    }
+    if (best_url.rfind("http://", 0) == 0) best_url.replace(0, 7, "https://");
+    return best_url;
+}
+
+bool bangumi_fetch_calendar(std::vector<BangumiDay>& out, std::string& err) {
+    err.clear();
+    out.clear();
+    static const char* kWeekLabels[7] = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+    out.resize(7);
+    for (int i = 0; i < 7; ++i) {
+        out[size_t(i)].weekday = i + 1;
+        out[size_t(i)].label = kWeekLabels[i];
+    }
+
+    const Resp r = http_get_text("https://api.bgm.tv/calendar", 15000);
+    if (!r.ok()) {
+        err = r.err.empty() ? ("HTTP " + std::to_string(r.status)) : r.err;
+        return false;
+    }
+    JVal root;
+    if (!json_parse(r.body, root) || !root.is_arr()) {
+        err = "Bangumi 放送表返回格式异常";
+        return false;
+    }
+    int total = 0;
+    for (const JVal& day : root.arr) {
+        const JVal* wd = day.find("weekday");
+        int id = wd ? wd->i("id", 0) : 0;
+        if (id < 1 || id > 7) continue;
+        BangumiDay& bucket = out[size_t(id - 1)];
+        const JVal* items = day.find("items");
+        if (!items || !items->is_arr()) continue;
+        for (const JVal& it : items->arr) {
+            ChartItem c;
+            const std::string cn = trim(it.s("name_cn"));
+            const std::string jp = trim(it.s("name"));
+            c.name = cn.empty() ? jp : cn;
+            if (!cn.empty() && !jp.empty() && jp != cn) c.alias = jp;
+            if (c.name.empty()) continue;
+
+            if (const JVal* imgs = it.find("images")) {
+                c.pic = imgs->s("large");
+                if (c.pic.empty()) c.pic = imgs->s("common");
+                if (c.pic.empty()) c.pic = imgs->s("medium");
+                // 统一升级为 https，避免部分网络环境下 http 图片加载慢
+                if (c.pic.rfind("http://", 0) == 0) c.pic.replace(0, 7, "https://");
+            }
+            if (const JVal* rt = it.find("rating")) {
+                c.rate = rt->n("score", 0.0);
+            }
+            const std::string air = trim(it.s("air_date"));
+            if (air.size() >= 4) c.year = air.substr(0, 4);
+            c.badge = bucket.label + "更新";
+            c.extra = air.empty() ? std::string("连载新番") : ("首播 " + air);
+            bucket.items.push_back(std::move(c));
+            ++total;
+        }
+    }
+    if (total == 0) {
+        err = "新番放送表为空";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace jy

@@ -431,4 +431,19 @@ void platform_init(void*) {}
 
 bool set_clipboard(const std::string&) { return false; }
 
+bool window_enable_frameless() { return false; }
+bool window_is_frameless() { return false; }
+void window_set_drag_region(float, float, const std::vector<DragExcludeRect>&) {}
+void window_minimize() {}
+void window_toggle_maximize() {}
+bool window_is_maximized() { return false; }
+void window_close_native() {}
+std::string pick_ui_font(bool) { return std::string(); }
+std::string detect_player_label(const std::string& custom_player) {
+    if (!custom_player.empty() && access(custom_player.c_str(), X_OK) == 0) return "外部播放器";
+    for (const char* name : {"vlc", "mpv", "celluloid", "smplayer"})
+        if (!find_exe(name).empty()) return name;
+    return std::string();
+}
+
 }  // namespace jy
