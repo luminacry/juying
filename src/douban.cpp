@@ -129,55 +129,17 @@ ChartPage rexxar(const std::string& collection, int start, int count, std::strin
         err = r.err.empty() ? ("HTTP " + std::to_string(r.status)) : r.err;
         return out;
     }
-    JVal root;
-    if (!json_parse(r.body, root)) {
-        err = "榜单返回的不是 JSON";
-        return out;
+    return parse_douban_collection(r.body, collection, start, count, err);
+}
+
+std::string image_url(const JVal* image) {
+    if (!image) return {};
+    if (image->t == JVal::T::Str) return image->str;
+    for (const char* key : {"url", "large", "normal", "medium"}) {
+        const std::string value = image->s(key);
+        if (!value.empty()) return value;
     }
-    const JVal* items = root.find("subject_collection_items");
-    if (!items || !items->is_arr()) {
-        err = "榜单里没有条目";
-        return out;
-    }
-    for (const JVal& it : items->list()) {
-        ChartItem c;
-        c.douban_id = trim(it.s("id"));
-        c.name = trim(it.s("title"));
-        if (c.name.empty()) continue;
-        const JVal* pic = it.find("pic");
-        if (pic) {
-            c.pic = pic->s("large");
-            if (c.pic.empty()) c.pic = pic->s("normal");
-        }
-        const JVal* rating = it.find("rating");
-        if (rating) c.rate = rating->n("value");
-        c.year = trim(it.s("year"));
-        const std::string sub = it.s("card_subtitle");
-        if (c.year.empty()) c.year = year_of(sub);
-        c.remark = trim(it.s("episodes_info"));
-        const std::string tp = it.s("type");
-        if (collection == "tv_animation") c.badge = "动漫";
-        else if (collection == "tv_variety_show") c.badge = "综艺";
-        else if (collection == "tv_documentary") c.badge = "纪录片";
-        else if (tp == "movie" || collection == "movie_latest") c.badge = "电影";
-        else c.badge = "剧集";
-        // card_subtitle = "2026 / 中国大陆 / 剧情 古装 / 张黎 / 成毅 林更新"
-        std::vector<std::string> parts;
-        for (const std::string& p : split(sub, "/")) {
-            const std::string t = trim(p);
-            if (!t.empty()) parts.push_back(t);
-        }
-        // 卡片第二行只放「地区 · 类型」，干净克制
-        std::string extra;
-        for (size_t i = 1; i < parts.size() && i < 3; ++i)
-            extra += (extra.empty() ? "" : " · ") + parts[i];
-        c.extra = extra;
-        out.items.push_back(std::move(c));
-    }
-    const int total = root.i("total", 0);
-    out.more = total > 0 ? (start + int(out.items.size()) < total)
-                         : (int(out.items.size()) >= count);
-    return out;
+    return {};
 }
 
 // 正在上映：/cinema/nowplaying/ 的 HTML，<li data-title data-score data-release> + <img src>
@@ -228,6 +190,54 @@ ChartPage nowplaying(std::string& err) {
 }
 
 }  // namespace
+
+ChartPage parse_douban_collection(const std::string& body, const std::string& collection,
+                                  int start, int count, std::string& err) {
+    ChartPage out;
+    err.clear();
+    JVal root;
+    if (!json_parse(body, root)) {
+        err = "榜单返回的不是 JSON";
+        return out;
+    }
+    const JVal* items = root.find("subject_collection_items");
+    if (!items || !items->is_arr()) {
+        err = "榜单里没有条目";
+        return out;
+    }
+    for (const JVal& it : items->list()) {
+        ChartItem c;
+        c.douban_id = trim(it.s("id"));
+        c.name = trim(it.s("title"));
+        if (c.name.empty()) continue;
+        c.pic = image_url(it.find("cover"));
+        if (c.pic.empty()) c.pic = image_url(it.find("pic"));
+        if (c.pic.empty()) c.pic = image_url(it.find("cover_url"));
+        if (const JVal* rating = it.find("rating")) c.rate = rating->n("value");
+        c.year = trim(it.s("year"));
+        const std::string sub = it.s("card_subtitle");
+        if (c.year.empty()) c.year = year_of(sub);
+        c.remark = trim(it.s("episodes_info"));
+        const std::string tp = it.s("type");
+        if (collection == "tv_animation") c.badge = "动漫";
+        else if (collection == "tv_variety_show") c.badge = "综艺";
+        else if (collection == "tv_documentary") c.badge = "纪录片";
+        else if (tp == "movie" || collection == "movie_latest") c.badge = "电影";
+        else c.badge = "剧集";
+        std::vector<std::string> parts;
+        for (const std::string& part : split(sub, "/")) {
+            const std::string value = trim(part);
+            if (!value.empty()) parts.push_back(value);
+        }
+        for (size_t i = 1; i < parts.size() && i < 3; ++i)
+            c.extra += (c.extra.empty() ? "" : " · ") + parts[i];
+        out.items.push_back(std::move(c));
+    }
+    const int total = root.i("total", 0);
+    out.more = total > 0 ? (start + int(out.items.size()) < total)
+                         : (int(out.items.size()) >= count);
+    return out;
+}
 
 const char* chart_title(int tab) {
     switch (tab) {

@@ -1477,6 +1477,26 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     const auto& th = ui.theme();
     const Vod& v = app.cur;
     const std::string key = v.src + "|" + v.id + "|" + v.name;
+    std::string active_source_name;
+    int active_source_latency = -1;
+    bool active_source_alive = false;
+    for (const Source& source : app.sources) {
+        if (source.key != v.src) continue;
+        active_source_name = source.name;
+        active_source_latency = source.latency_ms;
+        active_source_alive = source.alive;
+        break;
+    }
+    if (active_source_name.empty()) active_source_name = v.src;
+    const std::string source_delay = app.detail_loading ? "加载中" :
+                                     active_source_latency > 0 ? std::to_string(active_source_latency) + " ms" :
+                                     active_source_alive ? "测速中" : "未测速";
+    bool has_alternative_source = false;
+    for (const Source& source : app.sources)
+        if (source.enabled && source.key != v.src) {
+            has_alternative_source = true;
+            break;
+        }
     if (st.detail_key != key) {
         st.detail_key = key;
         st.detail_expanded = false;
@@ -1512,7 +1532,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     const int ep_rows = (show_cnt + ep_cols - 1) / ep_cols;
 
     const float head_h = narrow ? 410.0f : 316.0f;
-    const float ep_sec_h = 54.0f + std::max(56.0f, float(ep_rows) * 49.0f);
+    const float ep_sec_h = 54.0f + std::max(56.0f, float(ep_rows) * (narrow ? 52.0f : 49.0f));
     const float total_h = top_pad + head_h + ep_sec_h + 72.0f;
 
     const float anim = update_smooth_scroll(ui, area, total_h, st);
@@ -1573,7 +1593,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     float y = y0 + top_pad;
 
     if (narrow) {
-        const Rect bk(area.x + 14.0f, y0 + 14.0f, 34.0f, 34.0f);
+        const Rect bk(area.x + 8.0f, y0 + 8.0f, 46.0f, 46.0f);
         ui.fill_circle(bk.cx(), bk.cy(), 17.0f, Color(11, 12, 14, 155));
         ui.system_icon(SystemIcon::Prev, Rect(bk.cx() - 7.5f, bk.cy() - 7.5f, 15.0f, 15.0f), Color::white());
         if (tap(ui, bk)) { start_reverse_morph(st, app, ui.time()); app.back(); ui.request_animation_frame(); }
@@ -1581,7 +1601,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 
     // ---- 头部：共享元素海报直接从列表位置平滑飞抵目标槽位！----
-    const float pw = narrow ? 114.0f : 194.0f;
+    const float pw = narrow ? std::min(92.0f, std::max(76.0f, cw * 0.32f)) : 194.0f;
     const float ph = std::floor(pw * 1.5f);
     const Rect poster_target(area.x + pad_x, y, pw, ph);
     st.morph.last_detail_poster = poster_target;
@@ -1598,15 +1618,27 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         draw_image_box(ui, app, v.pic, v.name, poster_r, kCardRadius, true);
     }
 
-    const float ix = narrow ? (poster_target.right() + 16.0f) : (poster_target.right() + 34.0f);
+    const float ix = narrow ? (poster_target.right() + 12.0f) : (poster_target.right() + 34.0f);
     const float iw = std::max(140.0f, area.right() - pad_x - ix);
     float iy = y + (narrow ? 4.0f : 14.0f);
 
     // 片名 + 元数据（阶梯滑入）
     const float tit_dy = (1.0f - t_tit) * 16.0f;
-    draw_serif(ui, v.name, Rect(ix, iy + tit_dy, iw, narrow ? 32.0f : 46.0f),
-               th.label.scaled_alpha(t_tit), narrow ? 24.0f : 38.0f, 600, false, th.is_dark());
-    iy += narrow ? 36.0f : 52.0f;
+    const float title_font = narrow ? 21.0f : 38.0f;
+    if (narrow) {
+        const auto title_lines = take_lines(ui, wrap_lines(ui, v.name, iw, title_font, 600), 2, iw, title_font, 600);
+        const float title_line_h = ui.line_height(title_font) + 2.0f;
+        for (const std::string& line : title_lines) {
+            draw_serif(ui, line, Rect(ix, iy + tit_dy, iw, title_line_h),
+                       th.label.scaled_alpha(t_tit), title_font, 600, false, th.is_dark());
+            iy += title_line_h;
+        }
+        if (title_lines.empty()) iy += title_line_h;
+    } else {
+        draw_serif(ui, v.name, Rect(ix, iy + tit_dy, iw, 46.0f),
+                   th.label.scaled_alpha(t_tit), title_font, 600, false, th.is_dark());
+        iy += 52.0f;
+    }
 
     std::string meta;
     float mx = ix;
@@ -1632,11 +1664,12 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
 
     // 操作按钮行
     const float act_x = narrow ? (area.x + pad_x) : ix;
-    const float act_y = (narrow ? (poster_target.bottom() + 18.0f) : iy) + (1.0f - t_act) * 14.0f;
+    const float act_y = (narrow ? (poster_target.bottom() + 14.0f) : iy) + (1.0f - t_act) * 14.0f;
     const int play_ep = (watched_idx >= 0) ? watched_idx : 0;
     const std::string play_lbl =
         (watched_idx >= 0 && !watched_ep.empty()) ? ("继续 " + watched_ep) : "播放";
-    const float play_w = std::max(104.0f, ui.text_width(play_lbl, 14.0f, 600) + 52.0f);
+    const float play_w = narrow ? std::min(170.0f, std::max(104.0f, cw - (ep_total > 1 ? 94.0f : 0.0f)))
+                                : std::max(104.0f, ui.text_width(play_lbl, 14.0f, 600) + 52.0f);
     float bx = act_x;
     if (btn_primary(ui, app.play_busy ? "解析中…" : play_lbl, Rect(bx, act_y, play_w, 40.0f),
                     SystemIcon::Play, fnv64("det.play"), 14.0f, th.is_dark(), t_act)) {
@@ -1656,27 +1689,80 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 
     const bool fav = app.is_fav(v.src, v.id);
-    if (btn_glass(ui, fav ? "已收藏" : "收藏", Rect(bx, act_y, 88.0f, 40.0f),
-                  fav ? SystemIcon::Check : SystemIcon::Plus, fnv64("det.fav"), 13.5f, th.is_dark(), t_act)) {
-        app.toggle_fav(v);
-        ui.request_animation_frame();
-    }
-    bx += 98.0f;
+    if (narrow) {
+        const float sub_y = act_y + 48.0f;
+        const float fav_w = std::min(78.0f, cw * 0.28f);
+        if (btn_glass(ui, fav ? "已收藏" : "收藏", Rect(act_x, sub_y, fav_w, 42.0f),
+                      fav ? SystemIcon::Check : SystemIcon::Plus, fnv64("det.fav"), 12.0f, th.is_dark(), t_act)) {
+            app.toggle_fav(v);
+            ui.request_animation_frame();
+        }
 
-    if (!narrow && !app.detected_player.empty() && bx + 110.0f <= area.right() - pad_x) {
-        const float pw_chip = ui.text_width(app.detected_player, 12.0f, 400) + 32.0f;
-        const Rect pc(bx + 6.0f, act_y + 4.0f, pw_chip, 32.0f);
-        ui.fill_rect(pc, th.fill.scaled_alpha(t_act), 16.0f);
-        ui.stroke_rect(pc, th.separator.scaled_alpha(t_act), 16.0f, 1.0f);
-        ui.fill_circle(pc.x + 12.0f, pc.cy(), 3.0f, c_gold(th).scaled_alpha(t_act));
-        ui.draw_text(app.detected_player, Rect(pc.x + 21.0f, pc.y, pc.w - 26.0f, pc.h),
-                     th.label3.scaled_alpha(t_act), Style().font(12.0f).weight(400).middle());
+        const float change_w = has_alternative_source ? std::min(78.0f, cw * 0.28f) : 0.0f;
+        const float info_x = act_x + fav_w + 6.0f;
+        const float info_w = std::max(64.0f, cw - fav_w - change_w - (has_alternative_source ? 18.0f : 12.0f));
+        const Rect info(info_x, sub_y, info_w, 42.0f);
+        const Color dot = active_source_alive ? th.green : th.label4;
+        ui.fill_rect(info, th.fill, 10.0f);
+        ui.stroke_rect(info, th.separator, 10.0f, 1.0f);
+        ui.fill_circle(info.x + 10.0f, info.cy(), 3.0f, dot);
+        const std::string source_info = elide(ui, active_source_name + " · " + source_delay,
+                                              info.w - 24.0f, 10.5f, 500);
+        ui.draw_text(source_info, Rect(info.x + 18.0f, info.y, info.w - 22.0f, info.h), th.label2,
+                     Style().font(10.5f).weight(500).middle());
+
+        if (has_alternative_source) {
+            const Rect change(info.right() + 6.0f, sub_y, change_w, 42.0f);
+            if (btn_glass(ui, app.detail_loading ? "搜索中" : "换源", change,
+                          SystemIcon::Count, fnv64("det.source.change"), 12.0f, th.is_dark(), t_act)) {
+                app.switch_detail_source();
+                ui.request_animation_frame();
+            }
+        }
+    } else {
+        if (btn_glass(ui, fav ? "已收藏" : "收藏", Rect(bx, act_y, 88.0f, 40.0f),
+                      fav ? SystemIcon::Check : SystemIcon::Plus, fnv64("det.fav"), 13.5f, th.is_dark(), t_act)) {
+            app.toggle_fav(v);
+            ui.request_animation_frame();
+        }
+        bx += 98.0f;
+
+        const float change_w = has_alternative_source ? 84.0f : 0.0f;
+        if (has_alternative_source && bx + change_w <= area.right() - pad_x) {
+            if (btn_glass(ui, app.detail_loading ? "搜索中…" : "换源", Rect(bx, act_y, change_w, 40.0f),
+                          SystemIcon::Count, fnv64("det.source.change"), 12.5f, th.is_dark(), t_act)) {
+                app.switch_detail_source();
+                ui.request_animation_frame();
+            }
+            bx += change_w + 8.0f;
+        }
+
+        const std::string source_info = active_source_name + " · " + source_delay;
+        const float info_w = ui.text_width(source_info, 11.5f, 500) + 28.0f;
+        if (bx + info_w <= area.right() - pad_x) {
+            const Rect info(bx, act_y + 4.0f, info_w, 32.0f);
+            ui.fill_rect(info, th.fill.scaled_alpha(t_act), 16.0f);
+            ui.stroke_rect(info, th.separator.scaled_alpha(t_act), 16.0f, 1.0f);
+            ui.fill_circle(info.x + 11.0f, info.cy(), 3.0f,
+                           active_source_alive ? th.green.scaled_alpha(t_act) : th.label4.scaled_alpha(t_act));
+            ui.draw_text(source_info, Rect(info.x + 19.0f, info.y, info.w - 22.0f, info.h),
+                         th.label3.scaled_alpha(t_act), Style().font(11.5f).weight(500).middle());
+        }
+        if (!app.detected_player.empty() && bx + 110.0f <= area.right() - pad_x) {
+            const float pw_chip = ui.text_width(app.detected_player, 12.0f, 400) + 32.0f;
+            const Rect pc(bx + info_w + 6.0f, act_y + 4.0f, pw_chip, 32.0f);
+            ui.fill_rect(pc, th.fill.scaled_alpha(t_act), 16.0f);
+            ui.stroke_rect(pc, th.separator.scaled_alpha(t_act), 16.0f, 1.0f);
+            ui.fill_circle(pc.x + 12.0f, pc.cy(), 3.0f, c_gold(th).scaled_alpha(t_act));
+            ui.draw_text(app.detected_player, Rect(pc.x + 21.0f, pc.y, pc.w - 26.0f, pc.h),
+                         th.label3.scaled_alpha(t_act), Style().font(12.0f).weight(400).middle());
+        }
     }
 
     // 简介与演职员
     const float syn_x = narrow ? (area.x + pad_x) : ix;
     const float syn_w = narrow ? cw : std::min(660.0f, iw);
-    float syn_y = (narrow ? (poster_target.bottom() + 72.0f) : (iy + 54.0f)) + (1.0f - t_syn) * 12.0f;
+    float syn_y = (narrow ? (act_y + 98.0f) : (iy + 54.0f)) + (1.0f - t_syn) * 12.0f;
     if (!v.content.empty()) {
         const auto& lines = wrap_lines(ui, v.content, syn_w, 13.5f, 400);
         const auto show = take_lines(ui, lines, st.detail_expanded ? 8 : 3, syn_w, 13.5f, 400);
@@ -1703,11 +1789,11 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 
     // ---- 选集区（共享滑动分段金胶囊 + 顺滑悬停/按压集数按钮）----
-    y = std::max(poster_target.bottom() + (narrow ? 148.0f : 34.0f), syn_y + 38.0f) + (1.0f - t_eps) * 14.0f;
+    y = std::max(poster_target.bottom() + (narrow ? 142.0f : 34.0f), syn_y + 38.0f) + (1.0f - t_eps) * 14.0f;
 
     draw_shelf_title(ui, "选集", area.x + pad_x, y, th, t_eps);
 
-    if (chunks > 1) {
+    if (!narrow && chunks > 1) {
         std::vector<Rect> range_rs;
         std::vector<std::string> range_ls;
         float tx = area.x + pad_x + 68.0f;
@@ -1740,7 +1826,53 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     }
 
     float rx = area.right() - pad_x;
-    if (ep_total > 1) {
+    if (narrow) {
+        y += 34.0f;
+        if (chunks > 1) {
+            const float w = 76.0f;
+            const Rect prev(area.x + pad_x, y - 2.0f, w, 32.0f);
+            const Rect next(area.right() - pad_x - w, y - 2.0f, w, 32.0f);
+            const int active_start = st.ep_range * kEpChunk + 1;
+            const int active_end = std::min(ep_total, (st.ep_range + 1) * kEpChunk);
+            ui.draw_text(std::to_string(int(active_start)) + "–" + std::to_string(active_end) +
+                             " / " + std::to_string(ep_total),
+                         Rect(prev.right() + 6.0f, y - 2.0f, std::max(30.0f, cw - 2.0f * (w + 6.0f)), 32.0f),
+                         th.label3.scaled_alpha(t_eps), Style().font(11.5f).weight(500).center().middle());
+            if (btn_glass(ui, "上一组", prev, SystemIcon::Count, fnv64("det.ep.prev"),
+                          11.0f, th.is_dark(), t_eps) && st.ep_range > 0) {
+                --st.ep_range;
+                ui.request_animation_frame();
+            }
+            if (btn_glass(ui, "下一组", next, SystemIcon::Count, fnv64("det.ep.next"),
+                          11.0f, th.is_dark(), t_eps) && st.ep_range + 1 < chunks) {
+                ++st.ep_range;
+                ui.request_animation_frame();
+            }
+            y += 38.0f;
+        }
+
+        if (ep_total > 1) {
+            const Rect ord_r(area.right() - pad_x - 72.0f, y - 2.0f, 72.0f, 32.0f);
+            const std::string ord_lbl = st.detail_reverse_eps ? "倒序" : "正序";
+            if (btn_glass(ui, ord_lbl, ord_r, SystemIcon::Count, fnv64("det.ord"),
+                          11.5f, th.is_dark(), t_eps)) {
+                st.detail_reverse_eps = !st.detail_reverse_eps;
+                ui.request_animation_frame();
+            }
+        }
+        if (v.routes.size() > 1) {
+            const float rw = std::min(172.0f, cw - 80.0f);
+            const Rect route_r(area.x + pad_x, y - 2.0f, rw, 32.0f);
+            const std::string route_label = elide(ui, v.routes[size_t(r_idx)].name, rw - 28.0f, 11.5f, 500);
+            if (btn_glass(ui, route_label, route_r, SystemIcon::Count, fnv64("det.rt.mobile"),
+                          11.5f, th.is_dark(), t_eps)) {
+                app.detail_route = (r_idx + 1) % int(v.routes.size());
+                st.ep_range = 0;
+                ui.request_animation_frame();
+            }
+        }
+        y += 38.0f;
+    } else if (ep_total > 1) {
         const std::string ord_lbl = st.detail_reverse_eps ? "倒序" : "正序";
         const Rect ord_r(rx - 52.0f, y - 3.0f, 52.0f, 28.0f);
         const float ho = ui.tween(fnv64("det.ord"), ui.hovered(ord_r) ? 1.0f : 0.0f, 0.14f);
@@ -1750,7 +1882,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         if (tap(ui, ord_r)) { st.detail_reverse_eps = !st.detail_reverse_eps; ui.request_animation_frame(); }
         rx -= 60.0f;
     }
-    if (!v.routes.empty()) {
+    if (!narrow && !v.routes.empty()) {
         const std::string rname = elide(ui, v.routes[size_t(r_idx)].name, 96.0f, 12.0f, 500);
         const float rw = ui.text_width(rname, 12.0f, 500) + (v.routes.size() > 1 ? 28.0f : 20.0f);
         const Rect rr(rx - rw, y - 3.0f, rw, 28.0f);
@@ -1772,10 +1904,12 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     y += 38.0f;
 
     if (app.detail_loading) {
-        const float bw = std::floor((cw - 9.0f * float(ep_cols - 1)) / float(ep_cols));
+        const float skeleton_gap = narrow ? 8.0f : 9.0f;
+        const float bw = std::floor((cw - skeleton_gap * float(ep_cols - 1)) / float(ep_cols));
+        const float skeleton_h = narrow ? 44.0f : 40.0f;
         const float pulse = 0.5f + 0.5f * std::sin(ui.time() * 3.0f);
         for (int i = 0; i < ep_cols; ++i) {
-            ui.fill_rect(Rect(area.x + pad_x + float(i) * (bw + 9.0f), y, bw, 40.0f),
+            ui.fill_rect(Rect(area.x + pad_x + float(i) * (bw + skeleton_gap), y, bw, skeleton_h),
                          th.fill.scaled_alpha((0.6f + 0.4f * pulse) * t_eps), 7.0f);
         }
         ui.request_animation_frame();
@@ -1789,13 +1923,15 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         return;
     }
 
-    const float gap = 9.0f;
+    const float gap = narrow ? 8.0f : 9.0f;
+    const float ep_button_h = narrow ? 44.0f : 40.0f;
     const float bw = std::floor((cw - gap * float(ep_cols - 1)) / float(ep_cols));
     for (int k = 0; k < show_cnt; ++k) {
         const int idx = st.detail_reverse_eps ? (show_end - 1 - k) : (show_start + k);
         const Episode& ep = rt->eps[size_t(idx)];
         const int row = k / ep_cols, col = k % ep_cols;
-        const Rect eb(area.x + pad_x + float(col) * (bw + gap), y + float(row) * (40.0f + gap), bw, 40.0f);
+        const Rect eb(area.x + pad_x + float(col) * (bw + gap),
+                      y + float(row) * (ep_button_h + gap), bw, ep_button_h);
         const bool is_cur = (idx == watched_idx);
         const bool is_watched = (watched_idx >= 0 && idx < watched_idx);
         const bool hov = ui.hovered(eb);
@@ -2021,8 +2157,11 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
     draw_serif(ui, "我的", Rect(area.x + pad_x, y, 80.0f, 32.0f), th.label, 25.0f, 600);
 
     static const char* kTabs[2] = {"收藏", "历史"};
-    Rect tab_rs[2] = {Rect(area.x + pad_x + 76.0f, y + 3.0f, 68.0f, 28.0f),
-                      Rect(area.x + pad_x + 152.0f, y + 3.0f, 68.0f, 28.0f)};
+    const float lib_tab_w = narrow ? 58.0f : 68.0f;
+    const float lib_tab_1 = narrow ? 70.0f : 76.0f;
+    const float lib_tab_2 = narrow ? 136.0f : 152.0f;
+    Rect tab_rs[2] = {Rect(area.x + pad_x + lib_tab_1, y + 3.0f, lib_tab_w, 28.0f),
+                      Rect(area.x + pad_x + lib_tab_2, y + 3.0f, lib_tab_w, 28.0f)};
     draw_sliding_pill(ui, fnv64("lib.tab.pill"), tab_rs[st.lib_tab == 0 ? 0 : 1], th.fill_hover, 14.0f);
     for (int t = 0; t < 2; ++t) {
         const bool act = (st.lib_tab == t);
@@ -2030,6 +2169,12 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
         ui.draw_text(kTabs[t], tab_rs[t], mix_color(th.label3, th.label, act ? 1.0f : ht * 0.8f),
                      Style().font(13.0f).weight(500).center().middle());
         if (tap(ui, tab_rs[t])) { st.lib_tab = t; ui.request_animation_frame(); }
+    }
+    const Rect settings(area.right() - pad_x - 74.0f, y, 74.0f, 34.0f);
+    if (btn_glass(ui, "设置", settings, SystemIcon::Settings, fnv64("library.settings"), 12.0f)) {
+        app.go(Page::Settings);
+        st.reset_scroll = true;
+        ui.request_animation_frame();
     }
     y += 52.0f;
 
@@ -2247,14 +2392,23 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     draw_shelf_title(ui, "片源", x0, y, th);
     const Rect b_chk(x0 + max_w - 64.0f, y - 3.0f, 64.0f, 28.0f);
     const Rect b_rst(b_chk.x - 86.0f, y - 3.0f, 78.0f, 28.0f);
+    const Rect b_catalog(b_rst.x - 68.0f, y - 3.0f, 60.0f, 28.0f);
     const float hc = ui.tween(fnv64("set.chk"), ui.hovered(b_chk) ? 1.0f : 0.0f, 0.14f);
     const float hr = ui.tween(fnv64("set.rst"), ui.hovered(b_rst) ? 1.0f : 0.0f, 0.14f);
+    const float hcat = ui.tween(fnv64("set.catalog"), ui.hovered(b_catalog) ? 1.0f : 0.0f, 0.14f);
     ui.fill_rect(b_chk, mix_color(th.fill, th.fill_hover, hc), 14.0f);
     ui.draw_text("测速", b_chk, mix_color(th.label2, th.label, hc), Style().font(12.0f).weight(500).center().middle());
     if (tap(ui, b_chk)) { app.check_sources(true); ui.request_animation_frame(); }
     ui.fill_rect(b_rst, mix_color(th.fill, th.fill_hover, hr), 14.0f);
-    ui.draw_text("恢复默认", b_rst, mix_color(th.label2, th.label, hr), Style().font(12.0f).weight(500).center().middle());
+    ui.draw_text("重新导入", b_rst, mix_color(th.label2, th.label, hr), Style().font(12.0f).weight(500).center().middle());
     if (tap(ui, b_rst)) { app.reset_curated_sources(); ui.request_animation_frame(); }
+    ui.fill_rect(b_catalog, mix_color(th.fill, th.fill_hover, hcat), 14.0f);
+    ui.draw_text(app.feed_busy ? "检测中" : "在线源", b_catalog, mix_color(th.label2, th.label, hcat),
+                 Style().font(11.5f).weight(500).center().middle());
+    if (tap(ui, b_catalog) && !app.feed_busy) {
+        app.update_source_catalog(true);
+        ui.request_animation_frame();
+    }
 
     y += 36.0f;
     const Rect card2(x0, y, max_w, float(app.sources.size()) * 44.0f + 56.0f);
@@ -2318,7 +2472,7 @@ void draw_mobile_tabbar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
     struct Tab { const char* label; SystemIcon icon; Page page; int ch; };
     static const Tab kTabs[4] = {
         {"首页", SystemIcon::Card, Page::Home, 0},
-        {"动漫", SystemIcon::Calendar, Page::Home, 3},
+        {"电影", SystemIcon::Card, Page::Home, 2},
         {"搜索", SystemIcon::Search, Page::Search, -1},
         {"我的", SystemIcon::Star, Page::Library, -1},
     };
@@ -2467,7 +2621,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     const Rect screen(0.0f, 0.0f, w, h);
     if (narrow) {
         const bool show_tabbar = (app.page != Page::Detail);
-        const float bar_h = show_tabbar ? 56.0f : 0.0f;
+        const float bar_h = show_tabbar ? 60.0f : 0.0f;
         const Rect body(0.0f, 0.0f, w, std::max(100.0f, h - bar_h));
         switch (app.page) {
             case Page::Home:

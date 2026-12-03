@@ -24,6 +24,14 @@ struct FeedSite {
     bool marked_down = false;  // 清单明确标了 status=down
 };
 
+struct FeedLink {
+    std::string name;
+    std::string url;
+};
+
+// 读取目录表格中的订阅链接；返回的配置 URL 需继续解析，不能作为采集接口使用。
+std::vector<FeedLink> parse_feed_catalog(const std::string& body);
+
 // 判断是不是苹果CMS 采集接口（不是 .js/.py 的爬虫规则，也不是 m3u8 播放地址）
 bool looks_like_cms_api(const std::string& url);
 

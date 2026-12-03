@@ -2,6 +2,7 @@
 #pragma once
 
 #include <deque>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -63,6 +64,7 @@ private:
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<aino::Image>> map_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> failures_;
     std::unordered_map<std::string, unsigned long long> used_;
     std::unordered_map<std::string, bool> pending_;
     std::deque<Pending> queue_;
@@ -98,7 +100,7 @@ public:
     int theme_mode = 1;           // 0 浅 1 深（默认聚影暗夜放映室深色）
     bool ad_filter = true;        // M3U8 五重证据切片去广告
     bool hide_commentary = true;  // 隐藏「电影解说 / 预告片」
-    bool auto_online_feeds = false;  // 默认关闭野生在线清单，仅用精选纯净源
+    bool auto_online_feeds = false;  // 是否按 12 小时间隔自动检查影视源目录
     float play_speed = 1.0f;      // 默认倍速（1.0 / 1.25 / 1.5 / 2.0）
     int last_ads_removed = 0;     // 最近一次播放切除的广告分片数
     double last_ads_seconds = 0.0;
@@ -133,8 +135,8 @@ public:
     std::string anime_note;
     bool finding = false;            // 正在跨源找榜单/新番里点中的片
     std::string finding_name;
-    // 源订阅：同时拉多份在线清单再合并，任何一份挂掉都不影响其它。
-    // feeds[0] 是用户可改的主清单，其余是内置备用。
+    // 在线源目录订阅；默认从 TVBox 配置目录提取苹果 CMS API。
+    // 可保留多个目录链接，任何一个目录出错都不影响当前可用源。
     struct Feed {
         std::string url;
         std::string note;  // 「62 条」或失败原因
@@ -145,6 +147,7 @@ public:
     long long feed_time = 0;     // 上次成功更新的 unix 时间
     int feed_count = 0;          // 上次更新合并后的源数量
     int feed_dup = 0;            // 跨清单去重掉的数量
+    int source_catalog_version = 0;
     bool feed_busy = false;
     std::string feed_note;       // 上次更新的结果描述
     std::string player_path;
@@ -202,6 +205,7 @@ public:
     void open_editorial(const Vod& v, bool auto_play = false);
     void refresh_detected_player();
     void play(int route, int ep);
+    void switch_detail_source();
     void play_url_direct(const std::string& url, const std::string& label);
     void toggle_fav(const Vod& v);
     void remove_fav(int index);
@@ -217,7 +221,8 @@ public:
                        const std::string& alias = std::string());
     // 拉所有在线清单并合并；force=false 时只在缓存过期（12 小时）才拉。
     void refresh_sources_online(bool force);
-    // 重置为参考 PandaTv 实测的 9 个纯净主力源（保留手动添加的 u* 源）
+    void update_source_catalog(bool force);
+    // 重新从默认目录检测并导入源。
     void reset_curated_sources();
     void toast_now(const std::string& text);
     // 查 GitHub 上最新 release：有新版本就让调用方打开发布页

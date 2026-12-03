@@ -9,6 +9,7 @@ int main() {
         bool newer;
     };
     const Case cases[] = {
+        {"v0.2.4", "0.2.3", true},
         {"v0.2.1", "0.2.0", true},
         {"0.2.1", "0.2.1", false},
         {"v0.2.0", "0.2.1", false},
@@ -32,5 +33,5 @@ int main() {
             return 1;
         }
     }
-    std::puts("PASS 16 release version comparisons");
+    std::puts("PASS 17 release version comparisons");
 }

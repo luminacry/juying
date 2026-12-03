@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "json.h"
 #include "text.h"
@@ -21,6 +22,71 @@ std::string lower(std::string s) {
 
 bool starts_http(const std::string& s) {
     return s.rfind("http://", 0) == 0 || s.rfind("https://", 0) == 0;
+}
+
+std::string html_attribute(const std::string& tag, const std::string& key) {
+    const std::string l = lower(tag);
+    size_t pos = 0;
+    while ((pos = l.find(key, pos)) != std::string::npos) {
+        const size_t end = pos + key.size();
+        const bool boundary = pos == 0 || std::isspace(static_cast<unsigned char>(l[pos - 1]));
+        pos = end;
+        if (!boundary) continue;
+        while (pos < tag.size() && std::isspace(static_cast<unsigned char>(tag[pos]))) ++pos;
+        if (pos == tag.size() || tag[pos++] != '=') continue;
+        while (pos < tag.size() && std::isspace(static_cast<unsigned char>(tag[pos]))) ++pos;
+        if (pos == tag.size()) break;
+        const char quote = tag[pos];
+        if (quote != '\'' && quote != '"') continue;
+        const size_t close = tag.find(quote, ++pos);
+        if (close == std::string::npos) break;
+        return trim(strip_html(tag.substr(pos, close - pos)));
+    }
+    return {};
+}
+
+// TVBox 清单常含注释和尾逗号；只清理 JSON 语法外的内容，不执行脚本。
+std::string feed_json(const std::string& body) {
+    std::string out;
+    out.reserve(body.size());
+    bool quoted = false;
+    for (size_t i = 0; i < body.size(); ++i) {
+        const char c = body[i];
+        if (quoted && c == '\\' && i + 1 < body.size()) {
+            out.push_back(c);
+            out.push_back(body[++i]);
+            continue;
+        }
+        if (c == '"') quoted = !quoted;
+        if (!quoted && c == '/' && i + 1 < body.size()) {
+            if (body[i + 1] == '/') {
+                while (i + 1 < body.size() && body[i + 1] != '\n') ++i;
+                out.push_back(' ');
+                continue;
+            }
+            if (body[i + 1] == '*') {
+                const size_t end = body.find("*/", i + 2);
+                if (end == std::string::npos) return {};
+                i = end + 1;
+                out.push_back(' ');
+                continue;
+            }
+        }
+        out.push_back(c);
+    }
+    quoted = false;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (quoted && out[i] == '\\') {
+            ++i;
+            continue;
+        }
+        if (out[i] == '"') quoted = !quoted;
+        if (quoted || out[i] != ',') continue;
+        size_t j = i + 1;
+        while (j < out.size() && std::isspace(static_cast<unsigned char>(out[j]))) ++j;
+        if (j < out.size() && (out[j] == ']' || out[j] == '}')) out[i] = ' ';
+    }
+    return out;
 }
 
 // 字段名是不是「这里放着一个接口地址」
@@ -98,6 +164,39 @@ struct Walker {
 
 }  // namespace
 
+std::vector<FeedLink> parse_feed_catalog(const std::string& body) {
+    const std::string l = lower(body);
+    std::vector<FeedLink> out;
+    std::unordered_set<std::string> seen;
+    size_t pos = 0;
+    while (out.size() < 128 && (pos = l.find("<tr", pos)) != std::string::npos) {
+        const size_t begin = l.find('>', pos);
+        if (begin == std::string::npos) break;
+        const std::string url = html_attribute(body.substr(pos, begin - pos + 1), "data-url");
+        const size_t end = l.find("</tr>", begin);
+        pos = begin + 1;
+        if (!starts_http(url) || host_of(url).empty() || !seen.insert(url).second) continue;
+        if (url.find_first_of("\r\n\t ") != std::string::npos) continue;
+        std::string name;
+        if (end != std::string::npos) {
+            size_t cell = begin;
+            while ((cell = l.find("<td", cell)) != std::string::npos && cell < end) {
+                const size_t close = l.find('>', cell);
+                if (close == std::string::npos || close >= end) break;
+                const std::string cls = html_attribute(body.substr(cell, close - cell + 1), "class");
+                if (cls.find("td-name") != std::string::npos) {
+                    const size_t stop = l.find("</td>", close);
+                    if (stop < end) name = strip_html(body.substr(close + 1, stop - close - 1));
+                    break;
+                }
+                cell = close + 1;
+            }
+        }
+        out.push_back({name.empty() ? host_of(url) : name, url});
+    }
+    return out;
+}
+
 bool looks_like_cms_api(const std::string& url) {
     if (!starts_http(url)) return false;
     const std::string l = lower(url);
@@ -132,7 +231,7 @@ std::string host_of(const std::string& url) {
 std::vector<FeedSite> parse_feed(const std::string& body, std::string& err) {
     err.clear();
     JVal root;
-    if (!json_parse(body, root)) {
+    if (!json_parse(body, root) && !json_parse(feed_json(body), root)) {
         err = "不是合法 JSON";
         return {};
     }

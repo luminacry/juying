@@ -38,6 +38,10 @@ ChartPage chart_fetch_page(int tab, int page, std::string& err);
 // 豆瓣 Rexxar 精选货架（首页/频道驱动：tv_hot / movie_latest / tv_animation / tv_variety_show / tv_documentary）
 ChartPage douban_fetch_collection(const std::string& collection, int start, int count, std::string& err);
 
+// 解析 Rexxar 货架响应，兼容 cover 字符串和新版 cover.url 图片结构。
+ChartPage parse_douban_collection(const std::string& body, const std::string& collection,
+                                  int start, int count, std::string& err);
+
 // 按豆瓣 ID 挑一张最接近 16:9 的高清横版剧照（width >= 600 && width > height），失败返回空串。
 std::string douban_fetch_still(const std::string& douban_id);
 

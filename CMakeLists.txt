@@ -65,6 +65,18 @@ if(MSVC)
     target_compile_options(jyversioncheck PRIVATE /utf-8 /W3)
 endif()
 
+add_executable(jyfeedcheck EXCLUDE_FROM_ALL tools/feed_check.cpp src/feed.cpp)
+target_include_directories(jyfeedcheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(jyfeedcheck PRIVATE /utf-8 /EHsc /W3)
+endif()
+
+add_executable(jydoubancheck EXCLUDE_FROM_ALL tools/douban_check.cpp src/douban.cpp)
+target_include_directories(jydoubancheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(jydoubancheck PRIVATE /utf-8 /EHsc /W3)
+endif()
+
 if(WIN32)
 # 手动运行的无窗口渲染回归/基准，避免普通打包重复编译单头实现。
 add_executable(jyrendercheck EXCLUDE_FROM_ALL tools/render_check.cpp)
