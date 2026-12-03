@@ -34,5 +34,10 @@ FreeType 在首次构建时下载，不需要手动编译或安装运行库。
 
 只编译执行 `python android/build_apk.py`，产物在 `android/build/`；`--launch` 需要
 连接开启 USB 调试的设备，模拟器可加 `--abi x86_64`。当前使用本机调试签名。
+正式发布的 CI 从仓库 Secret `ANDROID_SIGNING_KEYSTORE_BASE64` 恢复固定签名文件，
+不再为每次发布临时生成密钥；本机签名文件保存在 `~/.android/debug.keystore`，不得提交到仓库。
+
+网络桥回归：`python tools/check_android_net.py`，使用本地 HTTP 服务检查 Referer、
+状态码、重定向、中文编码、超时和并发。加 `--live` 可进一步检查五个豆瓣目录返回片名。
 
 高级接入和功能边界见 [Android 接入](../docs/wiki/16-android.md)。

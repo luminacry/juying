@@ -1,6 +1,6 @@
 name: release
 
-# 打 tag（例如 v0.2.1）就会构建三端产物并发布 release；
+# 打 tag（例如 v0.2.3）就会构建三端产物并发布 release；
 # 手动 dispatch 只出构件、不发布，方便验证。
 on:
   push:
@@ -108,6 +108,22 @@ jobs:
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0" \
             "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: 恢复固定 Android 签名
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          encoded = os.environ.get('ANDROID_SIGNING_KEYSTORE_BASE64')
+          if not encoded:
+              raise RuntimeError('Missing persistent Android signing key')
+          keystore = Path.home() / '.android/debug.keystore'
+          keystore.parent.mkdir(parents=True, exist_ok=True)
+          keystore.write_bytes(base64.b64decode(encoded, validate=True))
+          keystore.chmod(0o600)
+          PY
+
       - name: 打包 APK
         run: |
           export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
@@ -118,6 +134,9 @@ jobs:
           assert json.loads(Path('android/project.json').read_text(encoding='utf-8-sig'))['version_name'] == version
           PY
           python3 android/build_apk.py
+
+      - name: Android 网络桥回归
+        run: python3 tools/check_android_net.py
 
       - name: 重命名并归档
         run: |

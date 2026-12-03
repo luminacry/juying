@@ -629,6 +629,22 @@ void draw_skeleton_grid(aino::Ui& ui, const Rect& area, const Grid& g, int count
 
 // ---------------------------------------------------------------- 无边框顶栏（已彻底修复 hover 反色 + 滑动液态胶囊导航）
 
+void draw_shelf_empty(aino::Ui& ui, App& app, int shelf, const Rect& area, const Grid& grid, int count) {
+    if (app.shelf_busy[shelf]) {
+        draw_skeleton_grid(ui, area, grid, count);
+        return;
+    }
+    const std::string note = app.shelf_note[shelf].empty() ? "暂时没有影片" : app.shelf_note[shelf];
+    ui.draw_text(elide(ui, note, std::max(1.0f, area.w - 88.0f), 12.5f, 400),
+                 Rect(area.x, area.y + 20.0f, std::max(1.0f, area.w - 88.0f), 28.0f),
+                 ui.theme().label3, Style().font(12.5f).weight(400).middle());
+    if (btn_primary(ui, "重试", Rect(area.right() - 76.0f, area.y + 20.0f, 76.0f, 30.0f),
+                    SystemIcon::Count, fnv64("shelf.retry." + std::to_string(shelf)), 12.5f)) {
+        app.load_shelf(shelf, true);
+        ui.request_animation_frame();
+    }
+}
+
 void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
     const auto& th = ui.theme();
     const bool over_hero = (app.page == Page::Home && app.channel == 0) || app.page == Page::Detail;
@@ -1339,7 +1355,7 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& s
         y += 46.0f;
 
         if (items.empty()) {
-            draw_skeleton_grid(ui, Rect(area.x + pad_x, y, cw, 400.0f), g, g.cols * 2);
+            draw_shelf_empty(ui, app, sidx, Rect(area.x + pad_x, y, cw, 400.0f), g, g.cols * 2);
             return;
         }
         for (int i = 0; i < int(items.size()); ++i) {
@@ -1435,7 +1451,7 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& s
 
             const float row_y = y + 34.0f;
             if (items.empty()) {
-                draw_skeleton_grid(ui, Rect(area.x + pad_x, row_y, cw, g.ch), g, g.cols);
+                draw_shelf_empty(ui, app, sp.idx, Rect(area.x + pad_x, row_y, cw, g.ch), g, g.cols);
             } else {
                 const int show_n = std::min(g.cols, int(items.size()));
                 for (int i = 0; i < show_n; ++i) {

@@ -112,6 +112,7 @@ public:
     bool shelf_busy[kShelfCount] = {false, false, false, false, false};
     bool shelf_more[kShelfCount] = {false, false, false, false, false};
     int shelf_page[kShelfCount] = {0, 0, 0, 0, 0};
+    std::string shelf_note[kShelfCount];
     std::vector<Vod> hero_slides;
     bool hero_stills_started = false;
 

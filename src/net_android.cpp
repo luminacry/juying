@@ -99,7 +99,7 @@ std::string from_jbytes(JNIEnv* env, jbyteArray arr) {
 
 void platform_init(void* handle) { g_activity = static_cast<ANativeActivity*>(handle); }
 
-Resp http_get_text(const std::string& url, int, const std::string&) {
+Resp http_get_text(const std::string& url, int timeout_ms, const std::string& referer) {
     Resp r;
     JniScope jni;
     if (!jni.ok()) {
@@ -111,16 +111,52 @@ Resp http_get_text(const std::string& url, int, const std::string&) {
         r.err = "缺少网络桥 AinoNet";
         return r;
     }
-    jbyteArray arr = call_bytes(jni.env, cls, "getText", url);
-    jni.env->DeleteLocalRef(cls);
-    if (!arr) {
-        r.err = "请求失败（网络或站点无响应）";
+    JNIEnv* env = jni.env;
+    jmethodID get_text = env->GetStaticMethodID(cls, "getText",
+        "(Ljava/lang/String;ILjava/lang/String;)Ldev/aino/bridge/AinoNet$TextResponse;");
+    if (!get_text) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+        r.err = "网络桥 getText 接口不可用";
         return r;
     }
-    r.status = 200;
-    r.body = from_jbytes(jni.env, arr);
-    jni.env->DeleteLocalRef(arr);
-    if (r.body.empty()) r.err = "空响应";
+    jstring jurl = env->NewStringUTF(url.c_str());
+    jstring jref = env->NewStringUTF(referer.c_str());
+    jobject result = env->CallStaticObjectMethod(cls, get_text, jurl, jint(timeout_ms), jref);
+    if (jurl) env->DeleteLocalRef(jurl);
+    if (jref) env->DeleteLocalRef(jref);
+    jni.env->DeleteLocalRef(cls);
+    if (env->ExceptionCheck() || !result) {
+        env->ExceptionClear();
+        if (result) env->DeleteLocalRef(result);
+        r.err = "网络桥调用失败";
+        return r;
+    }
+    jclass response_cls = env->GetObjectClass(result);
+    jfieldID status = env->GetFieldID(response_cls, "status", "I");
+    jfieldID body = env->GetFieldID(response_cls, "body", "[B");
+    jfieldID error = env->GetFieldID(response_cls, "error", "Ljava/lang/String;");
+    if (env->ExceptionCheck() || !status || !body || !error) {
+        env->ExceptionClear();
+        r.err = "网络桥响应接口不可用";
+    } else {
+        r.status = int(env->GetIntField(result, status));
+        auto arr = static_cast<jbyteArray>(env->GetObjectField(result, body));
+        r.body = from_jbytes(env, arr);
+        if (arr) env->DeleteLocalRef(arr);
+        auto message = static_cast<jstring>(env->GetObjectField(result, error));
+        if (message) {
+            const char* text = env->GetStringUTFChars(message, nullptr);
+            if (text) {
+                r.err = text;
+                env->ReleaseStringUTFChars(message, text);
+            }
+            env->DeleteLocalRef(message);
+        }
+        if (r.body.empty() && r.err.empty()) r.err = "空响应";
+    }
+    env->DeleteLocalRef(response_cls);
+    env->DeleteLocalRef(result);
     return r;
 }
 

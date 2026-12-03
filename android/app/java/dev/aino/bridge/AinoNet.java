@@ -28,11 +28,56 @@ public final class AinoNet {
 
     private AinoNet() {}
 
-    /** 拉文本，统一转成 UTF-8 字节返回；失败返回 null。 */
-    public static byte[] getText(String url) {
-        byte[] raw = raw(url, 32 * 1024 * 1024);
-        if (raw == null) return null;
-        return decodeSmart(raw).getBytes(StandardCharsets.UTF_8);
+    /** JNI 一次取回真实状态码、UTF-8 正文和错误，避免把服务端拒绝误报成空目录。 */
+    public static final class TextResponse {
+        public final int status;
+        public final byte[] body;
+        public final String error;
+
+        private TextResponse(int status, byte[] body, String error) {
+            this.status = status;
+            this.body = body;
+            this.error = error;
+        }
+    }
+
+    /** 豆瓣目录等接口要求 Referer；调用方的超时与请求头必须传到连接。 */
+    public static TextResponse getText(String url, int timeoutMs, String referer) {
+        HttpURLConnection conn = null;
+        int status = 0;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            final int timeout = Math.max(1, timeoutMs);
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) "
+                    + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+            status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                return new TextResponse(status, null, "HTTP " + status);
+            }
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream(16384)) {
+                byte[] buffer = new byte[16384];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    if (out.size() > 32 * 1024 * 1024 - count) {
+                        return new TextResponse(status, null, "Response exceeds 32 MiB");
+                    }
+                    out.write(buffer, 0, count);
+                }
+                if (out.size() == 0) return new TextResponse(status, null, "Empty response");
+                return new TextResponse(status, decodeSmart(out.toByteArray()).getBytes(StandardCharsets.UTF_8), "");
+            }
+        } catch (Exception error) {
+            return new TextResponse(status, null, error.getClass().getSimpleName() + ": " + error.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     /** 拉二进制（海报等）；失败返回 null。 */

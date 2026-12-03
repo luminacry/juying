@@ -732,6 +732,7 @@ void App::load_shelf(int idx, bool reset) {
         std::lock_guard<std::recursive_mutex> lk(mu);
         if (shelf_busy[idx] && !reset) return;
         shelf_busy[idx] = true;
+        shelf_note[idx].clear();
         page = reset ? 0 : (shelf_page[idx] + 1);
     }
     const std::string col = kShelfCollections[idx];
@@ -808,6 +809,7 @@ void App::load_shelf(int idx, bool reset) {
                 }
             } else {
                 shelf_more[idx] = false;
+                shelf_note[idx] = err.empty() ? "暂时没有影片" : "加载失败：" + err;
             }
         }
         if (trigger_hero) ensure_hero_stills();
