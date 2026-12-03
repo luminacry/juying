@@ -59,7 +59,22 @@ else()
     install(TARGETS juying RUNTIME DESTINATION bin)
 endif()
 
+add_executable(jyversioncheck EXCLUDE_FROM_ALL tools/version_check.cpp)
+target_include_directories(jyversioncheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(jyversioncheck PRIVATE /utf-8 /W3)
+endif()
+
 if(WIN32)
+# 手动运行的无窗口渲染回归/基准，避免普通打包重复编译单头实现。
+add_executable(jyrendercheck EXCLUDE_FROM_ALL tools/render_check.cpp)
+target_include_directories(jyrendercheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(jyrendercheck PRIVATE /utf-8 /EHsc /W3)
+endif()
+target_link_libraries(jyrendercheck PRIVATE
+    user32 gdi32 ole32 oleaut32 windowscodecs shell32 advapi32 uuid dwmapi)
+
 # 开发期诊断台：不走 GUI，直接跑「列表 → 详情 → 直链探活」
 add_executable(jyprobe
     tools/diag.cpp

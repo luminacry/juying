@@ -3834,6 +3834,10 @@ extern char** environ;
 #include <fstream>
 #include <atomic>
 #include <mutex>
+#if defined(_M_X64) || defined(__SSE2__)
+#  include <emmintrin.h>
+#  define AINO_CPU_SSE2 1
+#endif
 #if !defined(AINO_PLATFORM_WINDOWS)
 #  include <poll.h>
 #  include <fcntl.h>
@@ -4481,11 +4485,88 @@ struct Canvas {
         const int inv = 256 - sa;
         const int sr = int(c.r) * sa, sg = int(c.g) * sa, sb = int(c.b) * sa;
         uint8_t* p = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
-        for (int i = x1 - x0; i > 0; --i, p += 4) {
+        int remaining = x1 - x0;
+#if defined(AINO_CPU_SSE2)
+        // 四像素一组；16 位乘加与下方标量公式逐位一致，避免降低渐变精度。
+        uint16_t bias[8];
+        for (int i = 0; i < 8; i += 4) {
+            bias[i + CH_R] = uint16_t(sr + 128);
+            bias[i + CH_G] = uint16_t(sg + 128);
+            bias[i + CH_B] = uint16_t(sb + 128);
+            bias[i + CH_A] = 128;
+        }
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i factor = _mm_set1_epi16(short(inv));
+        const __m128i add = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bias));
+        const __m128i alpha = _mm_set1_epi32(int(0xff000000u));
+        for (; remaining >= 4; remaining -= 4, p += 16) {
+            const __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            const __m128i lo = _mm_srli_epi16(_mm_add_epi16(
+                _mm_mullo_epi16(_mm_unpacklo_epi8(src, zero), factor), add), 8);
+            const __m128i hi = _mm_srli_epi16(_mm_add_epi16(
+                _mm_mullo_epi16(_mm_unpackhi_epi8(src, zero), factor), add), 8);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(p),
+                _mm_or_si128(_mm_packus_epi16(lo, hi), alpha));
+        }
+#endif
+        for (int i = remaining; i > 0; --i, p += 4) {
             p[CH_R] = uint8_t((sr + p[CH_R] * inv + 128) >> 8);
             p[CH_G] = uint8_t((sg + p[CH_G] * inv + 128) >> 8);
             p[CH_B] = uint8_t((sb + p[CH_B] * inv + 128) >> 8);
             p[CH_A] = 255;
+        }
+    }
+
+    // 调用方已完成裁剪，源为 RGBA8；整行共享边界检查，透明像素保留目标。
+    inline void blend_rgba_row(int y, int x0, int x1, const uint8_t* source) {
+        uint8_t* dst = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
+        int count = x1 - x0;
+#if defined(AINO_CPU_SSE2)
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i mask = _mm_set1_epi32(int(0xff000000u));
+        for (; count >= 4; count -= 4, source += 16, dst += 16) {
+            __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source));
+            const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+            const __m128i transparent = _mm_cmpeq_epi32(_mm_and_si128(src, mask), zero);
+            if (_mm_movemask_epi8(transparent) == 0xffff) continue;
+            const bool opaque = _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(src, mask), mask)) == 0xffff;
+            if (CH_R == 2) {
+                src = _mm_or_si128(_mm_and_si128(src, _mm_set1_epi32(int(0xff00ff00u))),
+                    _mm_or_si128(_mm_slli_epi32(_mm_and_si128(src, _mm_set1_epi32(0xff)), 16),
+                                 _mm_and_si128(_mm_srli_epi32(src, 16), _mm_set1_epi32(0xff))));
+            }
+            if (opaque) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), src);
+                continue;
+            }
+            auto blend4 = [](__m128i s, __m128i d) {
+                const __m128 color = _mm_cvtepi32_ps(s);
+                const __m128 alpha = _mm_mul_ps(_mm_shuffle_ps(color, color, _MM_SHUFFLE(3, 3, 3, 3)),
+                                               _mm_set1_ps(1.f / 255.f));
+                const __m128 inverse = _mm_sub_ps(_mm_set1_ps(1.f), alpha);
+                return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(_mm_mul_ps(color, alpha),
+                    _mm_mul_ps(_mm_cvtepi32_ps(d), inverse)), _mm_set1_ps(.5f)));
+            };
+            const __m128i sl = _mm_unpacklo_epi8(src, zero), sh = _mm_unpackhi_epi8(src, zero);
+            const __m128i dl = _mm_unpacklo_epi8(old, zero), dh = _mm_unpackhi_epi8(old, zero);
+            const __m128i lo = _mm_packs_epi32(
+                blend4(_mm_unpacklo_epi16(sl, zero), _mm_unpacklo_epi16(dl, zero)),
+                blend4(_mm_unpackhi_epi16(sl, zero), _mm_unpackhi_epi16(dl, zero)));
+            const __m128i hi = _mm_packs_epi32(
+                blend4(_mm_unpacklo_epi16(sh, zero), _mm_unpacklo_epi16(dh, zero)),
+                blend4(_mm_unpackhi_epi16(sh, zero), _mm_unpackhi_epi16(dh, zero)));
+            const __m128i result = _mm_or_si128(_mm_packus_epi16(lo, hi), mask);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                _mm_or_si128(_mm_and_si128(transparent, old), _mm_andnot_si128(transparent, result)));
+        }
+#endif
+        for (; count > 0; --count, source += 4, dst += 4) {
+            if (source[3] == 0) continue;
+            const float a = float(source[3]) * (1.f / 255.f), inv = 1.f - a;
+            dst[CH_R] = uint8_t(source[0] * a + dst[CH_R] * inv + .5f);
+            dst[CH_G] = uint8_t(source[1] * a + dst[CH_G] * inv + .5f);
+            dst[CH_B] = uint8_t(source[2] * a + dst[CH_B] * inv + .5f);
+            dst[CH_A] = 255;
         }
     }
 
@@ -6995,6 +7076,8 @@ struct Ui::Impl {
     bool     prof_on = false;
     uint64_t pf_fill_us = 0, pf_stroke_us = 0, pf_text_us = 0, pf_circle_us = 0;
     uint32_t pf_fill_n = 0, pf_stroke_n = 0, pf_text_n = 0, pf_circle_n = 0;
+    uint64_t pf_image_us = 0, pf_shadow_us = 0, pf_blur_us = 0;
+    uint32_t pf_image_n = 0, pf_shadow_n = 0, pf_blur_n = 0;
     // 面积/字符数：用来分"面积大"还是"每像素慢" —— 只有耗时没有面积，
     // 没法判断该优化算法还是该少画。
     uint64_t pf_fill_px = 0, pf_text_ch = 0;
@@ -8053,6 +8136,7 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
 }
 
 void Ui::draw_image(const Image& image, const Rect& box) {
+    detail::ProfTick _pt(&impl->pf_image_us, &impl->pf_image_n, impl->prof_on);
     if (!image.valid() || box.empty()) return;
     if (impl->measure_on) { impl->measure_add(box); return; }
     if (!impl->canvas) return;
@@ -8100,32 +8184,246 @@ void Ui::draw_image(const Image& image, const Rect& box) {
     float lx_row = (m.d * sx_px - m.c * sy_px) * inv_det;
     float ly_row = (m.a * sy_px - m.b * sx_px) * inv_det;
 
-    // 1:1 整数对齐时双线性权重恒为 (1,0,0,0)，采样结果等于直接拷贝：
-    // 这时跳过滤波，逐像素只做一次 alpha 混合。预缩放过的图片（图表、
-    // 头像、已经按 DPI 备好尺寸的缩略图）正好落在这一档。
+    // 预缩放图片的横向采样为 1:1 时，整行共用纵向权重。
+    // 整数平移直接贴图；平滑滚动的亚像素平移仍保留双线性和预乘 alpha。
     {
         const float fx_at = (lx_row - box.x) * u_scale * w_img - .5f;
         const float fy_at = (ly_row - box.y) * v_scale * h_img - .5f;
         const float step_x = lx_dx * u_scale * w_img;
         const float step_y = ly_dy * v_scale * h_img;
-        if (std::fabs(step_x - 1.0f) < 1e-3f && std::fabs(step_y - 1.0f) < 1e-3f &&
-            std::fabs(fx_at - std::round(fx_at)) < 1e-2f &&
-            std::fabs(fy_at - std::round(fy_at)) < 1e-2f) {
-            const int sx_base = int(std::lround(fx_at)), sy_base = int(std::lround(fy_at));
+        if (m.b == 0.0f && m.c == 0.0f &&
+            std::fabs(step_x - 1.0f) < 1e-6f && std::fabs(step_y - 1.0f) < 1e-6f &&
+            std::fabs(fx_at - std::round(fx_at)) < 1e-3f) {
+            const int sx_base = int(std::lround(fx_at));
+            const int begin = std::max(x0, x0 - sx_base);
+            const int end = std::min(x1, x0 + image.width - sx_base);
+            if (end <= begin) return;
+            const bool aligned_y = std::fabs(fy_at - std::round(fy_at)) < 1e-3f;
             for (int y = y0; y < y1; ++y) {
-                const int sy = sy_base + (y - y0);
-                if (sy < 0 || sy > last_y) continue;
-                const uint8_t* row = image.pixels.data() + size_t(sy) * stride_px;
-                for (int x = x0; x < x1; ++x) {
-                    const int sx = sx_base + (x - x0);
-                    if (sx < 0 || sx > last_x) continue;
-                    const uint8_t* p = row + size_t(sx) * 4u;
-                    if (p[3] == 0) continue;
-                    cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+                const float sample_y = fy_at + float(y - y0);
+                if (sample_y < -.5f || sample_y >= h_img - .5f) continue;
+                const float fy = std::max(0.0f, std::min(float(last_y), sample_y));
+                const int sy = aligned_y ? int(std::lround(fy)) : int(fy);
+                const int sy1 = std::min(sy + 1, last_y);
+                const float wy = aligned_y ? 0.0f : fy - float(sy);
+                const float iy = 1.0f - wy;
+                const size_t offset = size_t(sx_base + begin - x0) * 4u;
+                const uint8_t* p = image.pixels.data() + size_t(sy) * stride_px + offset;
+                const uint8_t* q = image.pixels.data() + size_t(sy1) * stride_px + offset;
+                uint8_t* dst = cv.px + size_t(y) * size_t(cv.stride) + size_t(begin) * 4u;
+                for (int x = begin; x < end; ++x, p += 4, q += 4, dst += 4) {
+#if defined(AINO_CPU_SSE2)
+                    if (x + 4 <= end) {
+                        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+                        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
+                        const __m128i mask = _mm_set1_epi32(int(0xff000000u));
+                        const __m128i opacity = wy == 0.0f ? a : _mm_and_si128(a, b);
+                        if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(opacity, mask), mask)) == 0xffff) {
+                            __m128i rgba = a;
+                            if (wy != 0.0f) {
+                                const __m128i zero = _mm_setzero_si128();
+                                const __m128 wi = _mm_set1_ps(iy), wf = _mm_set1_ps(wy);
+                                const __m128 half = _mm_set1_ps(.5f);
+                                auto mix4 = [&](__m128i v0, __m128i v1) {
+                                    return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(
+                                        _mm_mul_ps(_mm_cvtepi32_ps(v0), wi),
+                                        _mm_mul_ps(_mm_cvtepi32_ps(v1), wf)), half));
+                                };
+                                const __m128i al = _mm_unpacklo_epi8(a, zero), ah = _mm_unpackhi_epi8(a, zero);
+                                const __m128i bl = _mm_unpacklo_epi8(b, zero), bh = _mm_unpackhi_epi8(b, zero);
+                                const __m128i lo = _mm_packs_epi32(
+                                    mix4(_mm_unpacklo_epi16(al, zero), _mm_unpacklo_epi16(bl, zero)),
+                                    mix4(_mm_unpackhi_epi16(al, zero), _mm_unpackhi_epi16(bl, zero)));
+                                const __m128i hi = _mm_packs_epi32(
+                                    mix4(_mm_unpacklo_epi16(ah, zero), _mm_unpacklo_epi16(bh, zero)),
+                                    mix4(_mm_unpackhi_epi16(ah, zero), _mm_unpackhi_epi16(bh, zero)));
+                                rgba = _mm_packus_epi16(lo, hi);
+                            }
+                            if (detail::CH_R == 2) {
+                                rgba = _mm_or_si128(_mm_and_si128(rgba, _mm_set1_epi32(int(0xff00ff00u))),
+                                    _mm_or_si128(_mm_slli_epi32(_mm_and_si128(rgba, _mm_set1_epi32(0xff)), 16),
+                                                 _mm_and_si128(_mm_srli_epi32(rgba, 16), _mm_set1_epi32(0xff))));
+                            }
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), rgba);
+                            x += 3;
+                            p += 12;
+                            q += 12;
+                            dst += 12;
+                            continue;
+                        }
+                        if (wy == 0.0f) {
+                            // 非预乘 RGBA 与 Canvas 的通道顺序在寄存器内转换。
+                            // 保留浮点混合的运算顺序和舍入，透明像素仍保留原目标值。
+                            const __m128i zero = _mm_setzero_si128();
+                            const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+                            const __m128i sl = _mm_unpacklo_epi8(a, zero), sh = _mm_unpackhi_epi8(a, zero);
+                            const __m128i dl = _mm_unpacklo_epi8(old, zero), dh = _mm_unpackhi_epi8(old, zero);
+                            auto blend4 = [](__m128i src, __m128i dest) {
+                                __m128 s = _mm_cvtepi32_ps(src);
+                                const __m128 alpha = _mm_mul_ps(_mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 3, 3, 3)),
+                                    _mm_set1_ps(1.f / 255.f));
+                                if (detail::CH_R == 2) s = _mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 0, 1, 2));
+                                const __m128 inverse = _mm_sub_ps(_mm_set1_ps(1.f), alpha);
+                                return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(_mm_mul_ps(s, alpha),
+                                    _mm_mul_ps(_mm_cvtepi32_ps(dest), inverse)), _mm_set1_ps(.5f)));
+                            };
+                            const __m128i lo = _mm_packs_epi32(
+                                blend4(_mm_unpacklo_epi16(sl, zero), _mm_unpacklo_epi16(dl, zero)),
+                                blend4(_mm_unpackhi_epi16(sl, zero), _mm_unpackhi_epi16(dl, zero)));
+                            const __m128i hi = _mm_packs_epi32(
+                                blend4(_mm_unpacklo_epi16(sh, zero), _mm_unpacklo_epi16(dh, zero)),
+                                blend4(_mm_unpackhi_epi16(sh, zero), _mm_unpackhi_epi16(dh, zero)));
+                            const __m128i result = _mm_or_si128(_mm_packus_epi16(lo, hi), mask);
+                            const __m128i transparent = _mm_cmpeq_epi32(_mm_and_si128(a, mask), zero);
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                                _mm_or_si128(_mm_and_si128(transparent, old), _mm_andnot_si128(transparent, result)));
+                            x += 3;
+                            p += 12;
+                            q += 12;
+                            dst += 12;
+                            continue;
+                        }
+                    }
+#endif
+                    if (wy == 0.0f) {
+                        if (p[3] == 255) {
+                            dst[detail::CH_R] = p[0];
+                            dst[detail::CH_G] = p[1];
+                            dst[detail::CH_B] = p[2];
+                            dst[detail::CH_A] = 255;
+                        } else if (p[3] != 0) {
+                            cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+                        }
+                    } else if (p[3] == 255 && q[3] == 255) {
+                        dst[detail::CH_R] = uint8_t(p[0] * iy + q[0] * wy + .5f);
+                        dst[detail::CH_G] = uint8_t(p[1] * iy + q[1] * wy + .5f);
+                        dst[detail::CH_B] = uint8_t(p[2] * iy + q[2] * wy + .5f);
+                        dst[detail::CH_A] = 255;
+                    } else {
+                        const float a0 = iy * p[3], a1 = wy * q[3];
+                        const float alpha = a0 + a1;
+                        if (alpha > 0.0f) {
+                            cv.blend(x, y, Color(
+                                uint8_t((a0 * p[0] + a1 * q[0]) / alpha + .5f),
+                                uint8_t((a0 * p[1] + a1 * q[1]) / alpha + .5f),
+                                uint8_t((a0 * p[2] + a1 * q[2]) / alpha + .5f),
+                                uint8_t(std::min(alpha + .5f, 255.0f))), 1.f);
+                        }
+                    }
                 }
             }
             return;
         }
+    }
+
+    // 页面缩放与共享海报飞行都没有旋转：横向采样表只算一次，所有行复用。
+    // 保留四邻域双线性过滤；透明边缘仍按预乘 alpha 插值后合成。
+    if (m.b == 0.0f && m.c == 0.0f && m.a > 0.0f && m.d > 0.0f) {
+        struct ImageColumn {
+            size_t offset0 = 0, offset1 = 0;
+            float weight = 0;
+            bool inside = false;
+        };
+        thread_local std::vector<ImageColumn> columns;
+        columns.resize(size_t(std::max(0, x1 - x0)));
+        for (int x = x0; x < x1; ++x) {
+            auto& column = columns[size_t(x - x0)];
+            const float px = (float(x) + .5f) * inv_scale - m.e;
+            const float u = (px / m.a - box.x) * u_scale;
+            column.inside = u >= 0.f && u < 1.f;
+            if (!column.inside) continue;
+            const float fx = std::max(0.f, std::min(w_img - 1.f, u * w_img - .5f));
+            const int sx = int(fx);
+            column.offset0 = size_t(sx) * 4u;
+            column.offset1 = size_t(std::min(sx + 1, last_x)) * 4u;
+            column.weight = fx - float(sx);
+        }
+        // 单行纹理沿纵向拉伸时，采样结果每行相同：先采样一次，再批量合成。
+        // 巨幕暗角使用这条路径；内存不随面板高度增长，缩放期间也不重复采样。
+        if (image.height == 1) {
+            thread_local std::vector<uint8_t> sampled;
+            sampled.assign(columns.size() * 4u, 0);
+            for (size_t x = 0; x < columns.size(); ++x) {
+                const auto& column = columns[x];
+                if (!column.inside) continue;
+                const uint8_t* a = image.pixels.data() + column.offset0;
+                const uint8_t* b = image.pixels.data() + column.offset1;
+                const float w1 = column.weight, w0 = 1.f - w1;
+                const float a0 = w0 * a[3], a1 = w1 * b[3], alpha = a0 + a1;
+                uint8_t* p = sampled.data() + x * 4u;
+                if (alpha <= 0.f) continue;
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = uint8_t((a0 * a[c] + a1 * b[c]) / alpha + .5f);
+                }
+                p[3] = uint8_t(std::min(alpha + .5f, 255.f));
+            }
+            for (int y = y0; y < y1; ++y) {
+                const float py = (float(y) + .5f) * inv_scale - m.f;
+                const float v = (py / m.d - box.y) * v_scale;
+                if (v >= 0.f && v < 1.f) cv.blend_rgba_row(y, x0, x1, sampled.data());
+            }
+            return;
+        }
+        for (int y = y0; y < y1; ++y) {
+            const float py = (float(y) + .5f) * inv_scale - m.f;
+            const float v = (py / m.d - box.y) * v_scale;
+            if (v < 0.f || v >= 1.f) continue;
+            const float fy = std::max(0.f, std::min(h_img - 1.f, v * h_img - .5f));
+            const int sy = int(fy);
+            const float dy = fy - float(sy), iy = 1.f - dy;
+            const uint8_t* row0 = image.pixels.data() + size_t(sy) * stride_px;
+            const uint8_t* row1 = image.pixels.data() + size_t(std::min(sy + 1, last_y)) * stride_px;
+            uint8_t* dst = cv.px + size_t(y) * size_t(cv.stride) + size_t(x0) * 4u;
+            for (int x = x0; x < x1; ++x, dst += 4) {
+                const auto& column = columns[size_t(x - x0)];
+                if (!column.inside) continue;
+                const float dx = column.weight, ix = 1.f - dx;
+                const float weights[] = {ix * iy, dx * iy, ix * dy, dx * dy};
+                const uint8_t* taps[] = {row0 + column.offset0, row0 + column.offset1,
+                                         row1 + column.offset0, row1 + column.offset1};
+                if (taps[0][3] == 255 && taps[1][3] == 255 && taps[2][3] == 255 && taps[3][3] == 255) {
+#if defined(AINO_CPU_SSE2)
+                    const __m128i zero = _mm_setzero_si128();
+                    auto channels = [zero](const uint8_t* p) {
+                        uint32_t packed;
+                        std::memcpy(&packed, p, sizeof(packed));
+                        return _mm_cvtepi32_ps(_mm_unpacklo_epi16(
+                            _mm_unpacklo_epi8(_mm_cvtsi32_si128(int(packed)), zero), zero));
+                    };
+                    __m128 value = _mm_mul_ps(channels(taps[0]), _mm_set1_ps(weights[0]));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[1]), _mm_set1_ps(weights[1])));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[2]), _mm_set1_ps(weights[2])));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[3]), _mm_set1_ps(weights[3])));
+                    if (detail::CH_R == 2) value = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 0, 1, 2));
+                    const __m128i integers = _mm_cvttps_epi32(_mm_add_ps(value, _mm_set1_ps(.5f)));
+                    const __m128i words = _mm_packs_epi32(integers, zero);
+                    const uint32_t packed = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(words, zero))) | 0xff000000u;
+                    std::memcpy(dst, &packed, sizeof(packed));
+#else
+                    const int channels[] = {detail::CH_R, detail::CH_G, detail::CH_B};
+                    for (int c = 0; c < 3; ++c) {
+                        dst[channels[c]] = uint8_t(taps[0][c] * weights[0] + taps[1][c] * weights[1]
+                            + taps[2][c] * weights[2] + taps[3][c] * weights[3] + .5f);
+                    }
+                    dst[detail::CH_A] = 255;
+#endif
+                } else {
+                    float alpha = 0, red = 0, green = 0, blue = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const float a = weights[i] * taps[i][3];
+                        alpha += a;
+                        red += a * taps[i][0];
+                        green += a * taps[i][1];
+                        blue += a * taps[i][2];
+                    }
+                    if (alpha > 0.f) {
+                        cv.blend(x, y, Color(uint8_t(red / alpha + .5f), uint8_t(green / alpha + .5f),
+                            uint8_t(blue / alpha + .5f), uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
+                    }
+                }
+            }
+        }
+        return;
     }
 
     for (int y = y0; y < y1; ++y) {
@@ -8309,6 +8607,7 @@ void Ui::draw_line(float x0, float y0, float x1, float y1, const Color& c, float
 }
 
 void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, float dy) {
+    detail::ProfTick _pt(&impl->pf_shadow_us, &impl->pf_shadow_n, impl->prof_on);
     if (impl->measure_on) {
         if (c.a != 0) impl->measure_add(Rect(r.x - blur, r.y - blur + dy,
                                              r.w + blur * 2.0f, r.h + blur * 2.0f));
@@ -8325,6 +8624,7 @@ void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, fl
 //  背景模糊 / 玻璃面板
 // -----------------------------------------------------------------------------
 void Ui::backdrop_blur(const Rect& r, float radius, float blur) {
+    detail::ProfTick _pt(&impl->pf_blur_us, &impl->pf_blur_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty() || blur < 0.8f) return;
     // 旋转时不做：模糊要按"屏幕空间的一块矩形"采样，跟着转就不是那块像素了。
@@ -15670,6 +15970,12 @@ inline void win_frame_log(Window::Impl* o, uint64_t render_us) {
                 tms, o->ui.impl->pf_text_n / unsigned(n), tch,
                 o->ui.impl->pf_text_n ? tms * 1000.0 / double(o->ui.impl->pf_text_n / unsigned(n)) : 0.0,
                 per(o->ui.impl->pf_circle_us), o->ui.impl->pf_circle_n / unsigned(n));
+            std::fprintf(out, "        image %.2f ms (%u) | shadow %.2f ms (%u) | blur %.2f ms (%u)\n",
+                per(o->ui.impl->pf_image_us), o->ui.impl->pf_image_n / unsigned(n),
+                per(o->ui.impl->pf_shadow_us), o->ui.impl->pf_shadow_n / unsigned(n),
+                per(o->ui.impl->pf_blur_us), o->ui.impl->pf_blur_n / unsigned(n));
+            o->ui.impl->pf_image_us = o->ui.impl->pf_shadow_us = o->ui.impl->pf_blur_us = 0;
+            o->ui.impl->pf_image_n = o->ui.impl->pf_shadow_n = o->ui.impl->pf_blur_n = 0;
             o->ui.impl->pf_fill_us = o->ui.impl->pf_stroke_us = o->ui.impl->pf_text_us = 0;
             o->ui.impl->pf_circle_us = 0;
             o->ui.impl->pf_fill_n = o->ui.impl->pf_stroke_n = o->ui.impl->pf_text_n = 0;

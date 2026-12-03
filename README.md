@@ -59,6 +59,21 @@ cmake --build build
 ./build/juying.exe
 ```
 
+使用 Visual Studio 多配置生成器时，Release 程序位于 `build/Release/juying.exe`。
+渲染回归检查和微基准可单独运行（不需要联网）：
+
+```sh
+cmake --build build --config Release --target jyrendercheck
+./build/Release/jyrendercheck.exe
+cmake --build build --config Release --target jyversioncheck
+./build/Release/jyversioncheck.exe
+```
+
+检查覆盖不同 DPI、透明边缘、裁剪、位移、缩放、旋转及动画续帧；
+图片与标量双线性参考实现逐像素对比，通道舍入误差最多 1/255，半透明行混合要求完全一致。
+最后输出静止和亚像素滚动的图片绘制耗时；`--bench` 可只运行微基准。
+基准同时覆盖详情背景与页面转场的缩放场景；`jyversioncheck` 检查正式版本号比较。
+
 需要 Visual Studio（MSVC）与 Windows SDK（`rc.exe` 用于编图标资源）。
 
 **Linux（X11）**

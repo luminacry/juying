@@ -174,7 +174,7 @@ float update_smooth_scroll(aino::Ui& ui, const Rect& area, float total_h, UiStat
         const float dt = std::max(0.002f, std::min(0.05f, ui.frame_dt()));
         const float k = 1.0f - std::exp(-20.0f * dt);
         st.anim += diff * k;
-        ui.request_next_frame();
+        ui.request_animation_frame();
     } else {
         st.anim = target;
     }
@@ -223,15 +223,33 @@ void fill_rect_hgrad(aino::Ui& ui, const Rect& r, const Color& left, const Color
     const int total_px = x_end - x_start;
     if (total_px <= 0) return;
     const int steps = std::max(1, std::min(total_px, int(std::ceil(float(total_px) / 4.0f))));
-    for (int i = 0; i < steps; ++i) {
-        const int p0 = x_start + (total_px * i) / steps;
-        const int p1 = x_start + (total_px * (i + 1)) / steps;
-        if (p1 <= p0) continue;
-        const float u = (float(i) + 0.5f) / float(steps);
-        const float ease = 0.5f - 0.5f * std::cos(u * 3.14159265f);
-        ui.fill_rect(Rect(float(p0) / dpi, r.y, float(p1 - p0) / dpi, r.h),
-                     mix_color(left, right, ease), 0.0f);
+    // 保留原有逐段配色，把数百次竖条光栅化改为一次行连续的缓存贴图。
+    // 位移不参与缓存键；滚动和转场继续由 draw_image 的双线性变换处理。
+    static aino::Image gradient;
+    static Color cached_left, cached_right;
+    if (gradient.width != total_px ||
+        cached_left != left || cached_right != right) {
+        gradient.width = total_px;
+        gradient.height = 1;
+        gradient.pixels.resize(size_t(total_px) * 4u);
+        for (int i = 0; i < steps; ++i) {
+            const int p0 = (total_px * i) / steps;
+            const int p1 = (total_px * (i + 1)) / steps;
+            const float u = (float(i) + 0.5f) / float(steps);
+            const float ease = 0.5f - 0.5f * std::cos(u * 3.14159265f);
+            const Color c = mix_color(left, right, ease);
+            for (int x = p0; x < p1; ++x) {
+                auto* p = gradient.pixels.data() + size_t(x) * 4u;
+                p[0] = c.r;
+                p[1] = c.g;
+                p[2] = c.b;
+                p[3] = c.a;
+            }
+        }
+        cached_left = left;
+        cached_right = right;
     }
+    ui.draw_image(gradient, Rect(float(x_start) / dpi, r.y, float(total_px) / dpi, r.h));
 }
 
 // ---------------------------------------------------------------- 文本与衬线排版（严格 400/500/600）
@@ -606,7 +624,7 @@ void draw_skeleton_grid(aino::Ui& ui, const Rect& area, const Grid& g, int count
         ui.fill_rect(Rect(x, y + g.ph + 10.0f, g.cw * 0.72f, 12.0f), sk, 4.0f);
         ui.fill_rect(Rect(x, y + g.ph + 27.0f, g.cw * 0.46f, 10.0f), sk, 4.0f);
     }
-    ui.request_next_frame();
+    ui.request_animation_frame();
 }
 
 // ---------------------------------------------------------------- 无边框顶栏（已彻底修复 hover 反色 + 滑动液态胶囊导航）
@@ -660,7 +678,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
         if (tap(ui, bk)) {
             if (app.page == Page::Detail) start_reverse_morph(st, app, ui.time());
             app.back();
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     } else {
         const Rect brand(bar.x + 34.0f, bar.cy() - 15.0f, 92.0f, 30.0f);
@@ -673,7 +691,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
         if (tap(ui, brand)) {
             app.channel = 0;
             st.reset_scroll = true;
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 
@@ -737,7 +755,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
             else st.page_dir = (i > app.channel) ? 1 : -1;
             app.channel = i;
             if (i == 3) app.load_anime_calendar(false);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 
@@ -818,7 +836,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
     if (tap(ui, b_set)) {
         if (app.page == Page::Detail) start_reverse_morph(st, app, ui.time());
         app.go(Page::Settings);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
     rx -= 40.0f;
 
@@ -839,7 +857,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
     if (tap(ui, b_lib)) {
         if (app.page == Page::Detail) start_reverse_morph(st, app, ui.time());
         app.go(Page::Library);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
     rx -= 44.0f;
 
@@ -860,7 +878,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
             ist.border_width = 0.0f;
             if (ui.input(&app.keyword, inp, ist)) {
                 st.search_due = ui.time() + 0.35f;
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
             if (!app.keyword.empty()) {
                 const Rect clr(sbox.right() - 26.0f, sbox.cy() - 10.0f, 20.0f, 20.0f);
@@ -872,7 +890,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
                     app.keyword.clear();
                     app.results.clear();
                     st.search_due = -1.0f;
-                    ui.request_next_frame();
+                    ui.request_animation_frame();
                 }
             }
         } else {
@@ -892,7 +910,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
             if (tap(ui, sbox)) {
                 if (app.page == Page::Detail) start_reverse_morph(st, app, ui.time());
                 app.go(Page::Search);
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
         }
     } else {
@@ -904,7 +922,7 @@ void draw_top_bar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
                        mix_color(icon_base, icon_hi, ts_i));
         if (tap(ui, b_s)) {
             app.go(Page::Search);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 
@@ -942,8 +960,11 @@ void draw_home_hero(aino::Ui& ui, App& app, const Rect& hero, float scroll_y, bo
         st.hero_idx = (st.hero_idx + 1) % n;
         st.hero_switch_t = ui.time();
         st.hero_auto_t = ui.time();
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
+
+    if (hero.bottom() <= 0.0f || hero.y >= ui.height()) return;
+    if (n > 1) ui.request_frame_in(1.0f / 60.0f);
 
     const Vod& hv = app.hero_slides[size_t(st.hero_idx)];
     const std::string& hero_url = !hv.backdrop.empty() ? hv.backdrop : hv.pic;
@@ -952,7 +973,7 @@ void draw_home_hero(aino::Ui& ui, App& app, const Rect& hero, float scroll_y, bo
     const float sw_dt = ui.time() - st.hero_switch_t;
     const bool sw_anim = (sw_dt >= 0.0f && sw_dt < 0.46f);
     const float sw_k = sw_anim ? aino::easing::out_quint(sw_dt / 0.46f) : 1.0f;
-    if (sw_anim) ui.request_next_frame();
+    if (sw_anim) ui.request_animation_frame();
 
     // 滚动视差（背景以 0.42x 速率随滚轮缓动，营造院线景深）
     const float parallax_y = std::max(0.0f, scroll_y) * 0.42f;
@@ -1062,13 +1083,13 @@ void draw_home_hero(aino::Ui& ui, App& app, const Rect& hero, float scroll_y, bo
                     SystemIcon::Play, fnv64("hero.play"), 14.0f, dark, act_a)) {
         start_morph(st, morph_seed, hv.pic, hv.name, ui.time());
         app.open_editorial(hv, true);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
     if (btn_glass(ui, "详情", Rect(hero.x + pad_x + 113.0f, ay, 82.0f, 40.0f),
                   SystemIcon::Count, fnv64("hero.detail"), 14.0f, dark, act_a)) {
         start_morph(st, morph_seed, hv.pic, hv.name, ui.time());
         app.open_editorial(hv, false);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
 
     // 右下角胶片序数缩略图切换条（丝滑宽幅弹性变形 + 顺滑金条进度）
@@ -1123,7 +1144,7 @@ void draw_home_hero(aino::Ui& ui, App& app, const Rect& hero, float scroll_y, bo
                 st.hero_idx = i;
                 st.hero_switch_t = ui.time();
                 st.hero_auto_t = ui.time();
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
             tx += ws[i] + gap;
         }
@@ -1172,7 +1193,7 @@ void draw_anime_channel(aino::Ui& ui, App& app, const Rect& area, bool narrow, U
         if (tap(ui, mode_rs[m])) {
             st.anime_mode = m;
             if (m == 0) app.load_anime_calendar(false);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 
@@ -1216,7 +1237,7 @@ void draw_anime_channel(aino::Ui& ui, App& app, const Rect& area, bool narrow, U
             if (tap(ui, day_rs[d])) {
                 app.anime_day = d;
                 st.reset_scroll = true;
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
         }
     }
@@ -1248,13 +1269,13 @@ void draw_anime_channel(aino::Ui& ui, App& app, const Rect& area, bool narrow, U
                         SystemIcon::Play, fnv64("anime.feat.play"), 13.5f, true)) {
             start_morph(st, seed_r, feat.pic, feat.name, ui.time());
             app.open_editorial(feat, true);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         if (btn_glass(ui, "详情", Rect(bn.right() - 94.0f, bn.bottom() - 56.0f, 72.0f, 36.0f),
                       SystemIcon::Count, fnv64("anime.feat.det"), 13.5f, true)) {
             start_morph(st, seed_r, feat.pic, feat.name, ui.time());
             app.open_editorial(feat, false);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         y += banner_h + 22.0f;
     }
@@ -1379,7 +1400,7 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& s
                 app.channel = sp.target_ch;
                 if (sp.target_ch == 3) app.load_anime_calendar(false);
                 st.reset_scroll = true;
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
 
             // 首栏右上角 1 键续播紧凑胶囊
@@ -1408,7 +1429,7 @@ void page_home(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState& s
                         Vod v; v.src = h0.src; v.id = h0.id; v.name = h0.name; v.pic = h0.pic;
                         app.open_detail(v);
                     }
-                    ui.request_next_frame();
+                    ui.request_animation_frame();
                 }
             }
 
@@ -1486,7 +1507,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     const float morph_dt = ui.time() - st.morph.start_t;
     const bool morph_in = (st.morph.active && !st.morph.reverse && morph_dt >= 0.0f && morph_dt < 0.42f);
     const float mk = morph_in ? aino::easing::out_quint(morph_dt / 0.42f) : 1.0f;
-    if (morph_in) ui.request_next_frame();
+    if (morph_in) ui.request_animation_frame();
     else if (st.morph.active && !st.morph.reverse && morph_dt >= 0.42f) st.morph.active = false;
 
     const float t_bg = morph_in ? stagger_progress(morph_dt, 0.00f, 0.36f) : 1.0f;
@@ -1539,7 +1560,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         const Rect bk(area.x + 14.0f, y0 + 14.0f, 34.0f, 34.0f);
         ui.fill_circle(bk.cx(), bk.cy(), 17.0f, Color(11, 12, 14, 155));
         ui.system_icon(SystemIcon::Prev, Rect(bk.cx() - 7.5f, bk.cy() - 7.5f, 15.0f, 15.0f), Color::white());
-        if (tap(ui, bk)) { start_reverse_morph(st, app, ui.time()); app.back(); ui.request_next_frame(); }
+        if (tap(ui, bk)) { start_reverse_morph(st, app, ui.time()); app.back(); ui.request_animation_frame(); }
         y += 34.0f;
     }
 
@@ -1605,7 +1626,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                     SystemIcon::Play, fnv64("det.play"), 14.0f, th.is_dark(), t_act)) {
         if (!v.routes.empty()) app.play(r_idx, play_ep);
         else app.open_editorial(v, true);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
     bx += play_w + 10.0f;
 
@@ -1613,7 +1634,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         if (btn_glass(ui, "下一集", Rect(bx, act_y, 84.0f, 40.0f),
                       SystemIcon::Count, fnv64("det.next"), 13.5f, th.is_dark(), t_act)) {
             app.play(r_idx, play_ep + 1);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         bx += 94.0f;
     }
@@ -1622,7 +1643,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
     if (btn_glass(ui, fav ? "已收藏" : "收藏", Rect(bx, act_y, 88.0f, 40.0f),
                   fav ? SystemIcon::Check : SystemIcon::Plus, fnv64("det.fav"), 13.5f, th.is_dark(), t_act)) {
         app.toggle_fav(v);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
     bx += 98.0f;
 
@@ -1653,7 +1674,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
             const Rect exp_r(syn_x, syn_y, 48.0f, 20.0f);
             ui.draw_text(st.detail_expanded ? "收起" : "展开", exp_r, c_gold(th).scaled_alpha(t_syn),
                          Style().font(12.0f).weight(500).middle());
-            if (tap(ui, exp_r)) { st.detail_expanded = !st.detail_expanded; ui.request_next_frame(); }
+            if (tap(ui, exp_r)) { st.detail_expanded = !st.detail_expanded; ui.request_animation_frame(); }
             syn_y += 22.0f;
         }
     }
@@ -1697,7 +1718,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                 ui.draw_text(range_ls[size_t(c)], range_rs[size_t(c)],
                              (act ? c_gold(th) : mix_color(th.label3, th.label, ht)).scaled_alpha(t_eps),
                              Style().font(12.0f).weight(500).center().middle());
-                if (tap(ui, range_rs[size_t(c)])) { st.ep_range = c; ui.request_next_frame(); }
+                if (tap(ui, range_rs[size_t(c)])) { st.ep_range = c; ui.request_animation_frame(); }
             }
         }
     }
@@ -1710,7 +1731,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         ui.fill_rect(ord_r, mix_color(th.fill, th.fill_hover, ho).scaled_alpha(t_eps), 14.0f);
         ui.draw_text(ord_lbl, ord_r, mix_color(th.label2, th.label, ho).scaled_alpha(t_eps),
                      Style().font(12.0f).weight(500).center().middle());
-        if (tap(ui, ord_r)) { st.detail_reverse_eps = !st.detail_reverse_eps; ui.request_next_frame(); }
+        if (tap(ui, ord_r)) { st.detail_reverse_eps = !st.detail_reverse_eps; ui.request_animation_frame(); }
         rx -= 60.0f;
     }
     if (!v.routes.empty()) {
@@ -1727,7 +1748,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
             if (tap(ui, rr)) {
                 app.detail_route = (r_idx + 1) % int(v.routes.size());
                 st.ep_range = 0;
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
         }
     }
@@ -1741,7 +1762,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
             ui.fill_rect(Rect(area.x + pad_x + float(i) * (bw + 9.0f), y, bw, 40.0f),
                          th.fill.scaled_alpha((0.6f + 0.4f * pulse) * t_eps), 7.0f);
         }
-        ui.request_next_frame();
+        ui.request_animation_frame();
         return;
     }
 
@@ -1781,7 +1802,7 @@ void page_detail(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         }
         if (tap(ui, eb)) {
             app.play(r_idx, idx);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 }
@@ -1862,7 +1883,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
         const float ht = ui.tween(fnv64("sr.f." + std::to_string(i)), ui.hovered(filt_rs[i]) ? 1.0f : 0.0f, 0.14f);
         ui.draw_text(kFilt[i], filt_rs[i], mix_color(th.label3, th.label, act ? 1.0f : ht * 0.8f),
                      Style().font(13.0f).weight(500).center().middle());
-        if (tap(ui, filt_rs[i])) { st.search_filter = i; ui.request_next_frame(); }
+        if (tap(ui, filt_rs[i])) { st.search_filter = i; ui.request_animation_frame(); }
     }
 
     y += 50.0f;
@@ -1885,7 +1906,7 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                     ui.stroke_rect(chip, mix_color(Color(0, 0, 0, 0), c_gold(th).with_alpha(90), ht), 15.0f, 1.0f);
                     ui.draw_text(nm, chip, mix_color(th.label2, th.label, ht), Style().font(13.0f).weight(400).center().middle());
                 }
-                if (tap(ui, chip)) { app.search(nm); ui.request_next_frame(); }
+                if (tap(ui, chip)) { app.search(nm); ui.request_animation_frame(); }
                 cx += tw + 10.0f;
             }
         }
@@ -1935,13 +1956,13 @@ void page_search(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState&
                         SystemIcon::Play, fnv64("bm.play"), 13.5f)) {
             start_morph(st, pr, bm.pic, bm.name, ui.time());
             app.open_detail(bm);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         if (btn_glass(ui, "详情", Rect(bx + 102.0f, card.y + 108.0f, 74.0f, 36.0f),
                       SystemIcon::Count, fnv64("bm.det"), 13.5f)) {
             start_morph(st, pr, bm.pic, bm.name, ui.time());
             app.open_detail(bm);
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         y += best_h + 24.0f;
     }
@@ -1992,7 +2013,7 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
         const float ht = ui.tween(fnv64("lib.t." + std::to_string(t)), ui.hovered(tab_rs[t]) ? 1.0f : 0.0f, 0.14f);
         ui.draw_text(kTabs[t], tab_rs[t], mix_color(th.label3, th.label, act ? 1.0f : ht * 0.8f),
                      Style().font(13.0f).weight(500).center().middle());
-        if (tap(ui, tab_rs[t])) { st.lib_tab = t; ui.request_next_frame(); }
+        if (tap(ui, tab_rs[t])) { st.lib_tab = t; ui.request_animation_frame(); }
     }
     y += 52.0f;
 
@@ -2048,7 +2069,7 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
                 start_morph(st, thumb, h.pic, h.name, ui.time());
                 Vod v; v.src = h.src; v.id = h.id; v.name = h.name; v.pic = h.pic; app.open_detail(v);
             }
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         const float hd = ui.tween(fnv64("hist.del." + std::to_string(i)), ui.hovered(del) ? 1.0f : 0.0f, 0.14f);
         if (hd > 0.02f) ui.fill_circle(del.cx(), del.cy(), 14.0f, th.red.with_alpha(uint8_t(32.0f * hd)));
@@ -2056,7 +2077,7 @@ void page_library(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiState
                        mix_color(th.label3, th.red, hd));
         if (tap(ui, del)) {
             app.remove_hist(i);
-            ui.request_next_frame();
+            ui.request_animation_frame();
             break;
         }
     }
@@ -2072,7 +2093,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     const float top_pad = narrow ? 16.0f : (kTopBarH + 22.0f);
 
     const float src_rows_h = float(app.sources.size()) * 44.0f + 92.0f;
-    const float total_h = top_pad + 46.0f + 330.0f + src_rows_h + 60.0f;
+    const float total_h = top_pad + 46.0f + 330.0f + 104.0f + src_rows_h + 60.0f;
 
     const float anim = update_smooth_scroll(ui, area, total_h, st);
     float y = area.y + top_pad - anim;
@@ -2108,7 +2129,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
                 st.theme_fade_t = ui.time();
                 app.theme_mode = i;
                 app.save_config();
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
         }
         row_sep(0);
@@ -2123,7 +2144,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             app.ad_filter = v;
             set_ad_filter_enabled(v);
             app.save_config();
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         row_sep(1);
     }
@@ -2137,7 +2158,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             app.hide_commentary = v;
             set_hide_commentary(v);
             app.save_config();
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         row_sep(2);
     }
@@ -2168,7 +2189,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
                 app.play_speed = kSpds[i];
                 set_playback_speed(app.play_speed);
                 app.save_config();
-                ui.request_next_frame();
+                ui.request_animation_frame();
             }
         }
         row_sep(3);
@@ -2189,6 +2210,23 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
 
     y += card1.h + 26.0f;
 
+    const Rect updates(x0, y, max_w, 78.0f);
+    ui.fill_rect(updates, c_surface(th), 12.0f);
+    ui.stroke_rect(updates, th.separator, 12.0f, 1.0f);
+    ui.draw_text("聚影 v" JY_VERSION, Rect(updates.x + 18.0f, y + 12.0f, max_w - 158.0f, 22.0f),
+                 th.label, Style().font(14.0f).weight(500).middle());
+    const std::string update_status = app.update_note.empty() ? "检查新版本与下载更新" : app.update_note;
+    ui.draw_text(elide(ui, update_status, max_w - 158.0f, 11.5f, 400),
+                 Rect(updates.x + 18.0f, y + 40.0f, max_w - 158.0f, 20.0f),
+                 th.label3, Style().font(11.5f).weight(400).middle());
+    const Rect check_update(updates.right() - 124.0f, y + 21.0f, 106.0f, 36.0f);
+    if (btn_primary(ui, app.update_busy ? "检查中…" : "检查更新", check_update,
+                    SystemIcon::Count, fnv64("set.update"), 12.5f) && !app.update_busy) {
+        app.check_update();
+        ui.request_animation_frame();
+    }
+    y += updates.h + 26.0f;
+
     // ---- 2) 片源管理 ----
     draw_shelf_title(ui, "片源", x0, y, th);
     const Rect b_chk(x0 + max_w - 64.0f, y - 3.0f, 64.0f, 28.0f);
@@ -2197,10 +2235,10 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
     const float hr = ui.tween(fnv64("set.rst"), ui.hovered(b_rst) ? 1.0f : 0.0f, 0.14f);
     ui.fill_rect(b_chk, mix_color(th.fill, th.fill_hover, hc), 14.0f);
     ui.draw_text("测速", b_chk, mix_color(th.label2, th.label, hc), Style().font(12.0f).weight(500).center().middle());
-    if (tap(ui, b_chk)) { app.check_sources(true); ui.request_next_frame(); }
+    if (tap(ui, b_chk)) { app.check_sources(true); ui.request_animation_frame(); }
     ui.fill_rect(b_rst, mix_color(th.fill, th.fill_hover, hr), 14.0f);
     ui.draw_text("恢复默认", b_rst, mix_color(th.label2, th.label, hr), Style().font(12.0f).weight(500).center().middle());
-    if (tap(ui, b_rst)) { app.reset_curated_sources(); ui.request_next_frame(); }
+    if (tap(ui, b_rst)) { app.reset_curated_sources(); ui.request_animation_frame(); }
 
     y += 36.0f;
     const Rect card2(x0, y, max_w, float(app.sources.size()) * 44.0f + 56.0f);
@@ -2225,7 +2263,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
         if (ui.toggle(&en, Rect(card2.right() - 58.0f, ry + 11.0f, 40.0f, 22.0f), Style())) {
             s.enabled = en;
             app.save_config();
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
         ui.draw_line(card2.x + 18.0f, ry + 43.5f, card2.right() - 18.0f, ry + 43.5f, th.separator, 1.0f);
     }
@@ -2249,7 +2287,7 @@ void page_settings(aino::Ui& ui, App& app, const Rect& area, bool narrow, UiStat
             app.save_config();
             app.check_sources(true);
         }
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
 }
 
@@ -2292,7 +2330,7 @@ void draw_mobile_tabbar(aino::Ui& ui, App& app, const Rect& bar, UiState& st) {
                 if (kTabs[i].ch == 3) app.load_anime_calendar(false);
             }
             st.reset_scroll = true;
-            ui.request_next_frame();
+            ui.request_animation_frame();
         }
     }
 }
@@ -2321,7 +2359,7 @@ void draw_toast(aino::Ui& ui, App& app, const Rect& screen, UiState& st) {
     ui.draw_text(elide(ui, app.toast, tw - 24.0f, 13.0f, 500), pill,
                  Color::hex(0xF2F4F7).with_alpha(uint8_t(255.0f * alpha)),
                  Style().font(13.0f).weight(500).center().middle());
-    ui.request_next_frame();
+    ui.request_animation_frame();
 }
 
 }  // namespace
@@ -2385,7 +2423,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     if (ui.input().key_pressed[aino::KEY_ESC] && app.page != Page::Home) {
         if (app.page == Page::Detail) start_reverse_morph(st, app, ui.time());
         app.back();
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
 
     // 全站一镜到底页面/频道转场（非详情页走方向平滑滑移 + 纵深微缩，详情页走共享元素海报飞行）
@@ -2407,7 +2445,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
         }
         tf.origin = Vec2(w * 0.5f, h * 0.45f);
         ui.push_transform(tf);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
 
     const Rect screen(0.0f, 0.0f, w, h);
@@ -2456,7 +2494,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
                               fr.w * sc, fr.h * sc);
                 ui.fill_rect(gr, th.window_bg.with_alpha(uint8_t(45.0f * (1.0f - rk))), kCardRadius);
                 ui.stroke_rect(gr, c_gold(th).with_alpha(uint8_t(95.0f * (1.0f - rk))), kCardRadius, 1.2f);
-                ui.request_next_frame();
+                ui.request_animation_frame();
             } else {
                 st.morph.active = false;
             }
@@ -2470,7 +2508,7 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     if (th_dt >= 0.0f && th_dt < 0.24f) {
         const float tk = 1.0f - aino::easing::out_cubic(th_dt / 0.24f);
         ui.fill_rect(screen, st.theme_fade_from.with_alpha(uint8_t(175.0f * tk)), 0.0f);
-        ui.request_next_frame();
+        ui.request_animation_frame();
     }
 
     draw_toast(ui, app, screen, st);
@@ -2485,7 +2523,9 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
                             std::chrono::steady_clock::now() - t_frame0)
                             .count();
         if (FILE* f = std::fopen((data_dir() + "/timing.log").c_str(), "a")) {
-            std::fprintf(f, "frame=%.2fms page=%d\n", ms, int(app.page));
+            std::fprintf(f, "frame=%.2fms page=%d channel=%d scroll=%.1f wheel=%.1f mouse=%.1f,%.1f\n",
+                         ms, int(app.page), app.channel, st.last_offset, ui.input().wheel,
+                         ui.input().mouse.x, ui.input().mouse.y);
             std::fclose(f);
         }
     }

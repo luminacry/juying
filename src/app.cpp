@@ -300,8 +300,8 @@ void PosterCache::run(Pending p) {
                 map_[key] = nullptr;
                 used_[key] = ++tick_;
             }
+            pump();          // 队列和 inflight_ 的更新必须与 get() 使用同一把锁。
         }
-        pump();          // 腾出名额，继续下一个
     }
     if (waker_) waker_();
 }
@@ -2073,7 +2073,7 @@ void App::check_update() {
             return t;
         };
         const std::string latest = ver_of(tag);
-        const bool newer = !latest.empty() && latest != JY_VERSION && latest > JY_VERSION;
+        const bool newer = is_newer_release(latest, JY_VERSION);
         std::lock_guard<std::recursive_mutex> lk(mu);
         update_busy = false;
         if (!r.ok()) {

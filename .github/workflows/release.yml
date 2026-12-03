@@ -1,6 +1,6 @@
 name: release
 
-# 打 tag（v0.2.0）就会构建三端产物并发布 release；
+# 打 tag（例如 v0.2.1）就会构建三端产物并发布 release；
 # 手动 dispatch 只出构件、不发布，方便验证。
 on:
   push:
@@ -9,9 +9,6 @@ on:
 
 permissions:
   contents: write
-
-env:
-  APP_VERSION: "0.2.0"
 
 jobs:
   windows:
@@ -30,8 +27,20 @@ jobs:
       - name: 编译
         run: cmake --build build --config Release
 
+      - name: 渲染与版本回归
+        run: |
+          cmake --build build --config Release --target jyrendercheck jyversioncheck
+          ./build/Release/jyrendercheck.exe
+          ./build/Release/jyversioncheck.exe
+
       - name: 打安装器
         run: python tools/make_installer.py --exe build/Release/juying.exe --out dist
+
+      - name: 归档免安装版
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content src/version.h -Raw), 'JY_VERSION "([^"]+)"').Groups[1].Value
+          Copy-Item build/Release/juying.exe "dist/JuYing-$version-x64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -58,6 +67,11 @@ jobs:
 
       - name: 编译
         run: cmake --build build
+
+      - name: 版本回归
+        run: |
+          cmake --build build --target jyversioncheck
+          ./build/jyversioncheck
 
       - name: 打 deb
         run: |
@@ -97,6 +111,12 @@ jobs:
       - name: 打包 APK
         run: |
           export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018"
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          version = re.search(r'JY_VERSION "([^"]+)"', Path('src/version.h').read_text()).group(1)
+          assert json.loads(Path('android/project.json').read_text())['version_name'] == version
+          PY
           python3 android/build_apk.py
 
       - name: 重命名并归档
@@ -124,30 +144,26 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: 列出构件
-        run: ls -lh dist
+      - name: 检查构件与生成校验和
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ver=$(sed -n 's/.*JY_VERSION "\(.*\)"/\1/p' src/version.h)
+          test "$TAG" = "v$ver"
+          test -s "dist/JuYing-Setup-${ver}-x64.exe"
+          test -s "dist/JuYing-${ver}-x64.exe"
+          test -s "dist/juying_${ver}_amd64.deb"
+          test -s "dist/JuYing-${ver}.apk"
+          (cd dist && sha256sum *.exe *.deb *.apk > SHA256SUMS.txt)
+          ls -lh dist
 
       - name: 创建 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          notes=$(cat <<'EOF'
-          ### 下载
-          - **Windows**：`JuYing-Setup-*-x64.exe`（双击安装，装到用户目录，不需要管理员）
-          - **Android**：`JuYing-*.apk`（Android 10+）
-          - **Debian/Ubuntu**：`juying_*_amd64.deb`（`sudo apt install ./juying_*.deb`）
-
-          ### 这一版
-          - 榜单改成可无限下滑：热播推荐先上实时热门剧集，再接 Netflix 电影；院线/高分同样分页
-          - 新增「检测更新」：设置 → 关于，直接查这个发布页并跳转
-          - UI 细节：返回按钮留白、悬停描边不再被裁切、底栏加高、海报下载并发上限
-          - 播放：本片线路与其它源并行赛跑，逐条验分片；连败的源自动换走
-
-          只做聚合与播放调用，不提供、不存储任何视频内容。
-          EOF
-          )
           gh release create "$TAG" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "聚影 ${TAG#v}" \
-            --notes "$notes"
+            --verify-tag \
+            --notes-file .github/release-notes.md
