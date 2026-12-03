@@ -1,4 +1,4 @@
-### 聚影 0.2.1
+### 聚影 0.2.2
 
 - 优化打开影片详情、切换频道时的缩放图片绘制，保留海报飞行、页面位移与缩放转场。
 - 修复平滑滚动、骨架屏和部分动画不能持续续帧的问题。
@@ -9,8 +9,8 @@
 
 ### 下载
 
-- **Windows 安装包**：`JuYing-Setup-0.2.1-x64.exe`，双击安装到用户目录。
-- **Windows 免安装版**：`JuYing-0.2.1-x64.exe`。
-- **Debian / Ubuntu**：`juying_0.2.1_amd64.deb`，使用 `sudo apt install ./juying_0.2.1_amd64.deb` 安装。
-- **Android 10+ / ARM64**：`JuYing-0.2.1.apk`。
+- **Windows 安装包**：`JuYing-Setup-0.2.2-x64.exe`，双击安装到用户目录。
+- **Windows 免安装版**：`JuYing-0.2.2-x64.exe`。
+- **Debian / Ubuntu**：`juying_0.2.2_amd64.deb`，使用 `sudo apt install ./juying_0.2.2_amd64.deb` 安装。
+- **Android 10+ / ARM64**：`JuYing-0.2.2.apk`。
 - **文件校验**：`SHA256SUMS.txt`。

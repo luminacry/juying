@@ -114,8 +114,8 @@ jobs:
           python3 - <<'PY'
           import json, re
           from pathlib import Path
-          version = re.search(r'JY_VERSION "([^"]+)"', Path('src/version.h').read_text()).group(1)
-          assert json.loads(Path('android/project.json').read_text())['version_name'] == version
+          version = re.search(r'JY_VERSION "([^"]+)"', Path('src/version.h').read_text(encoding='utf-8-sig')).group(1)
+          assert json.loads(Path('android/project.json').read_text(encoding='utf-8-sig'))['version_name'] == version
           PY
           python3 android/build_apk.py
 
